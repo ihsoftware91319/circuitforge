@@ -70,7 +70,9 @@ export function runErc(project: Project): Problem[] {
       const mcu = project.parts.find(q => PARTS[q.type]?.board?.mcu);
       if (mcu) {
         const onNet = (pin: string, target: string) => members.get(netOf.get(`${p.id}.${pin}`)!)!.includes(`${mcu.id}.${target}`);
-        const bad = [!onNet('SDA', 'A4') && 'SDA → A4', !onNet('SCL', 'A5') && 'SCL → A5'].filter(Boolean);
+        const bus = PARTS[mcu.type].board!.i2c ?? { sda: 'A4', scl: 'A5' };
+        const nice = (id: string) => id.replace(/^D(\d+)$/, 'GPIO$1');
+        const bad = [!onNet('SDA', bus.sda) && `SDA → ${nice(bus.sda)}`, !onNet('SCL', bus.scl) && `SCL → ${nice(bus.scl)}`].filter(Boolean);
         if (bad.length) out.push({ id: `i2c-${p.id}`, severity: 'warning', message: `${p.ref} is an I²C device: connect ${bad.join(' and ')} on ${mcu.ref}.`, partId: p.id });
       }
     }

@@ -7,12 +7,24 @@
 #define TIMEOUT UINT32_MAX
 
 DHT::DHT(uint8_t pin, uint8_t type, uint8_t) : _pin(pin), _type(type), _pullTime(55), _lastRead(0), _lastResult(false) {
+#ifdef CF_ESP32
+  _bit = 0; _port = 0; _maxCycles = 1000;
+#else
   _bit = digitalPinToBitMask(pin);
   _port = digitalPinToPort(pin);
   _maxCycles = microsecondsToClockCycles(1000);
+#endif
 }
 void DHT::begin(uint8_t usec) { pinMode(_pin, INPUT_PULLUP); _lastRead = millis() - MIN_INTERVAL; _pullTime = usec; }
 
+#ifdef CF_ESP32
+// ESP32: time the pulse with micros() (pins are read through the core, not a port register)
+uint32_t DHT::expectPulse(bool level) {
+  uint32_t start = micros();
+  while (digitalRead(_pin) == (level ? HIGH : LOW)) if (micros() - start > 1000) return TIMEOUT;
+  return micros() - start + 1;
+}
+#else
 uint32_t DHT::expectPulse(bool level) {
   uint32_t count = 0;
   uint8_t want = level ? _bit : 0;
@@ -20,6 +32,7 @@ uint32_t DHT::expectPulse(bool level) {
   while ((*in & _bit) == want) if (count++ >= _maxCycles) return TIMEOUT;
   return count;
 }
+#endif
 
 bool DHT::read(bool force) {
   uint32_t now = millis();
@@ -35,10 +48,15 @@ bool DHT::read(bool force) {
   {
     pinMode(_pin, INPUT_PULLUP);
     delayMicroseconds(_pullTime);
+#ifndef CF_ESP32
     uint8_t s = SREG; cli();
-    if (expectPulse(LOW) == TIMEOUT || expectPulse(HIGH) == TIMEOUT) { SREG = s; return _lastResult = false; }
-    for (int i = 0; i < 80; i += 2) { cycles[i] = expectPulse(LOW); cycles[i + 1] = expectPulse(HIGH); }
+#endif
+    bool ok = expectPulse(LOW) != TIMEOUT && expectPulse(HIGH) != TIMEOUT;
+    if (ok) for (int i = 0; i < 80; i += 2) { cycles[i] = expectPulse(LOW); cycles[i + 1] = expectPulse(HIGH); }
+#ifndef CF_ESP32
     SREG = s;
+#endif
+    if (!ok) return _lastResult = false;
   }
   for (int i = 0; i < 40; i++) {
     uint32_t lo = cycles[2 * i], hi = cycles[2 * i + 1];

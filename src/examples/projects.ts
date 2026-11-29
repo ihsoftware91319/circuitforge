@@ -33,6 +33,8 @@ function build(name: string, specs: PSpec[], pairs: Pair[], source: string, hex:
 export interface ExampleInfo { id: string; title: string; blurb: string; make: (src: string, hex: string) => Project }
 
 const UNO: PSpec = ['uno', 'uno', 100, 200];
+const ESP: PSpec = ['esp', 'esp32', 100, 200];
+// ESP32 header (board at 100,200): top row y=200 … D34 170, D32 210, GND1 370, VIN 390; bottom row y=320: D22 130, D21 190, D5 250, D4 310, D2 330, D15 350, GND2 370, 3V3 390
 // Uno header geometry (with the board at 100,200): Dn at x = 120 + 20n, y = 200; GND at (420,200).
 
 /** standard I2C wiring under the Uno: GND/5V/SDA/SCL in four bus channels */
@@ -175,5 +177,24 @@ export const EXAMPLES: ExampleInfo[] = [
     id: 'i2cscan', title: 'I²C scanner', blurb: 'Three devices on one bus; the classic scanner sketch finds their addresses.',
     make: (s, h) => build('I²C scanner', [UNO, ['oled1', 'oled', 40, 460], ['bmp1', 'bmp280', 200, 460], ['imu1', 'mpu6050', 300, 460]],
       [...i2cWires('oled1'), ...i2cWires('bmp1'), ...i2cWires('imu1')], s, h),
+  },
+  {
+    id: 'esp32blink', title: 'ESP32 blink & fade', blurb: 'On-board LED on GPIO2 plus an LEDC PWM fade on GPIO5.',
+    make: (s, h) => build('ESP32 blink & fade', [ESP, ['r1', 'resistor', 220, 350, 90], ['led1', 'led', 240, 400, 0, { color: 'blue' }], ['g1', 'gnd', 240, 470]],
+      [['esp.D5', 'r1.a'], ['r1.b', 'led1.a'], ['led1.k', 'g1.g']], s, h),
+  },
+  {
+    id: 'esp32mqtt', title: 'ESP32 IoT: Wi-Fi + MQTT', blurb: 'DHT22 readings published over MQTT; switch the LED from the IoT tab (topic home/room/led).',
+    make: (s, h) => build('ESP32 IoT: Wi-Fi + MQTT', [ESP, ['dht1', 'dht22', 320, 380, 180], ['r1', 'resistor', 220, 350, 90], ['led1', 'led', 240, 400, 0, { color: 'yellow' }], ['g1', 'gnd', 240, 470]], [
+      ['dht1.DATA', 'esp.D15'], ['dht1.VCC', 'esp.3V3'], ['dht1.GND', 'esp.GND2', 360],
+      ['esp.D5', 'r1.a'], ['r1.b', 'led1.a'], ['led1.k', 'g1.g'],
+    ], s, h),
+  },
+  {
+    id: 'esp32oled', title: 'ESP32 + OLED + ADC', blurb: 'Potentiometer on GPIO34 (12-bit ADC) shown on an SSD1306 over I²C (GPIO21/22).',
+    make: (s, h) => build('ESP32 + OLED + ADC', [ESP, ['oled1', 'oled', 140, 400], ['pot1', 'pot', 140, 100, 0, { position: 50 }], ['g1', 'gnd', 140, 150], ['v1', 'vcc33', 180, 150, 180]], [
+      ['oled1.SDA', 'esp.D21', 350], ['oled1.SCL', 'esp.D22', 360], ['oled1.VCC', 'esp.3V3', 370], ['oled1.GND', 'esp.GND2', 380],
+      ['pot1.sig', 'esp.D34'], ['pot1.gnd', 'g1.g'], ['pot1.vcc', 'v1.v'],
+    ], s, h),
   },
 ];

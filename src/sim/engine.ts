@@ -4,6 +4,8 @@ import {
   AVRADC, adcConfig, PinState, AVRTWI, twiConfig, type TWIEventHandler,
 } from 'avr8js';
 import { PARTS } from '../parts';
+import { Esp32Runtime, decodeWasm } from './esp32';
+import { MqttBroker } from './mqtt';
 import type { PartInst, PartLive, Project } from '../model';
 
 export const F_CPU = 16_000_000;
@@ -46,13 +48,17 @@ export function parseHex(text: string): Uint16Array {
 export interface Ctx {
   find(i: number): number;
   union(a: number, b: number): void;
-  drive(i: number, v: number, p: number): void;
-  set(i: number, v: number, p: number): void;
+  drive(i: number, v: number, p: number, pwm?: Pwm): void;
+  set(i: number, v: number, p: number, pwm?: Pwm): void;
+  /** PWM carried by a net driven from a hardware PWM output (ESP32 LEDC): brightness, speed, servo angle use it */
+  pwm(i: number): Pwm | undefined;
   v(i: number): number;
   p(i: number): number;
   hi(i: number): 0 | 1;
   cycles: number;
 }
+
+export interface Pwm { freq: number; duty: number }
 
 /** Time-averaged value (PWM brightness, motor speed, meter readings). */
 class Avg {
@@ -112,7 +118,7 @@ function lamps(b: B, pairs: [number, number][], extra: Partial<Inst> = {}): Inst
   const st = b.old?.avgs?.length === pairs.length ? b.old : { avgs: pairs.map(() => new Avg(b.now)) };
   return {
     id: b.part.id, type: b.part.type, state: st, ...extra,
-    commit(s) { pairs.forEach(([a, k], i) => st.avgs[i].set(lampLit(s, a, k) ? 1 : 0, s.cycles)); return false; },
+    commit(s) { pairs.forEach(([a, k], i) => st.avgs[i].set(lampLit(s, a, k) ? (s.pwm(a) ?? s.pwm(k))?.duty ?? 1 : 0, s.cycles)); return false; },
     live(c) { return { duties: st.avgs.map((x: Avg) => x.sample(c)) }; },
   };
 }
@@ -179,8 +185,8 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     return {
       id: b.part.id, type: 'resistor', state: {},
       prop(s) {
-        if (s.p(A) >= 2 && s.p(Bp) < 2) { s.set(Bp, s.v(A), 2); return true; }
-        if (s.p(Bp) >= 2 && s.p(A) < 2) { s.set(A, s.v(Bp), 2); return true; }
+        if (s.p(A) >= 2 && s.p(Bp) < 2) { s.set(Bp, s.v(A), 2, s.pwm(A)); return true; }
+        if (s.p(Bp) >= 2 && s.p(A) < 2) { s.set(A, s.v(Bp), 2, s.pwm(Bp)); return true; }
         return false;
       },
     };
@@ -189,7 +195,7 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   slidepot: b => potBehaviour(b),
   diode: b => {
     const A = b.pin('a'), K = b.pin('k');
-    return { id: b.part.id, type: 'diode', state: {}, prop(s) { if (s.p(A) >= 2 && s.p(K) < 2) { s.set(K, s.v(A) - 0.7, 2); return true; } return false; } };
+    return { id: b.part.id, type: 'diode', state: {}, prop(s) { if (s.p(A) >= 2 && s.p(K) < 2) { s.set(K, s.v(A) - 0.7, 2, s.pwm(A)); return true; } return false; } };
   },
 
   npn: b => transistor(b, 'c', 'e', s => s.v(b.pin('b')) - s.v(b.pin('e')) >= 0.6),
@@ -201,7 +207,7 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     const st = b.old?.avg ? b.old : { avg: new Avg(b.now), burn: false };
     return {
       id: b.part.id, type: 'led', state: st,
-      commit(s) { const lit = lampLit(s, A, K); st.avg.set(lit ? 1 : 0, s.cycles); st.burn = lit && s.p(A) === 3 && s.p(K) === 3; return false; },
+      commit(s) { const lit = lampLit(s, A, K); st.avg.set(lit ? (s.pwm(A) ?? s.pwm(K))?.duty ?? 1 : 0, s.cycles); st.burn = lit && s.p(A) === 3 && s.p(K) === 3; return false; },
       live(c) { return { duty: st.avg.sample(c), burned: st.burn }; },
     };
   },
@@ -224,10 +230,15 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     const st = b.old ?? { on: false, edges: 0, t0: b.now, freq: 0, buzz: false };
     return {
       id: b.part.id, type: 'buzzer', state: st,
-      commit(s) { const on = s.p(P) > 0 && s.p(N) > 0 && s.v(P) - s.v(N) >= 2; if (on !== st.on) { st.edges++; st.on = on; } return false; },
+      commit(s) {
+        const on = s.p(P) > 0 && s.p(N) > 0 && s.v(P) - s.v(N) >= 2;
+        st.pwmFreq = on ? (s.pwm(P) ?? s.pwm(N))?.freq ?? 0 : 0;
+        if (on !== st.on) { st.edges++; st.on = on; }
+        return false;
+      },
       live(c) {
         const dt = (c - st.t0) / F_CPU;
-        if (dt > 0.02) { st.freq = st.edges > 4 ? st.edges / 2 / dt : st.on ? 2300 : 0; st.buzz = st.freq > 0; st.edges = 0; st.t0 = c; }
+        if (dt > 0.02) { st.freq = st.pwmFreq ? st.pwmFreq : st.edges > 4 ? st.edges / 2 / dt : st.on ? 2300 : 0; st.buzz = st.freq > 0; st.edges = 0; st.t0 = c; }
         else if (dt < 0) st.t0 = c;
         return { buzz: st.buzz, freq: st.freq };
       },
@@ -522,6 +533,12 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     return {
       id: b.part.id, type: 'servo', state: st,
       commit(s) {
+        const pwm = s.pwm(b.pin('SIG'));
+        if (pwm && pwm.freq > 20 && pwm.freq < 400) {               // hardware PWM (ESP32): pulse width = duty / freq
+          const w = (pwm.duty / pwm.freq) * 1e6;
+          if (w >= 400 && w <= 2700) st.angle = Math.max(0, Math.min(180, ((w - 500) / 2000) * 180));
+          st.prev = 1; return false;
+        }
         const v = s.hi(b.pin('SIG'));
         if (v && !st.prev) st.rise = s.cycles;
         if (!v && st.prev) { const w = (s.cycles - st.rise) / US; if (w >= 400 && w <= 2700) st.angle = Math.max(0, Math.min(180, ((w - 500) / 2000) * 180)); }
@@ -536,7 +553,7 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     const P = b.pin('p'), N = b.pin('n');
     return {
       id: b.part.id, type: 'dcmotor', state: st,
-      commit(s) { st.avg.set(s.p(P) > 0 && s.p(N) > 0 ? s.v(P) - s.v(N) : 0, s.cycles); return false; },
+      commit(s) { st.avg.set(s.p(P) > 0 && s.p(N) > 0 ? (s.v(P) - s.v(N)) * ((s.pwm(P) ?? s.pwm(N))?.duty ?? 1) : 0, s.cycles); return false; },
       live(c) { return { spin: Math.max(-1, Math.min(1, st.avg.sample(c) / 5)) }; },
     };
   },
@@ -773,7 +790,7 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     const P = b.pin('p'), N = b.pin('n');
     return {
       id: b.part.id, type: 'voltmeter', state: st,
-      commit(s) { st.ok = s.p(P) > 0 && s.p(N) > 0; st.avg.set(st.ok ? s.v(P) - s.v(N) : 0, s.cycles); return false; },
+      commit(s) { st.ok = s.p(P) > 0 && s.p(N) > 0; st.avg.set(st.ok ? (s.v(P) - s.v(N)) * ((s.pwm(P) ?? s.pwm(N))?.duty ?? 1) : 0, s.cycles); return false; },
       live(c) { const v = st.avg.sample(c); return { reading: st.ok ? `${v.toFixed(2)} V` : '— V' }; },
     };
   },
@@ -856,7 +873,7 @@ class I2CBus implements TWIEventHandler {
 }
 
 // ===================================================================== simulator
-interface McuPin { name: string; idx: number; port: 'B' | 'C' | 'D' | null; bit: number; adc: number }
+interface McuPin { name: string; idx: number; port: 'B' | 'C' | 'D' | null; bit: number; adc: number; gpio?: number }
 
 export class Simulator {
   cpu: CPU | null = null;
@@ -864,6 +881,14 @@ export class Simulator {
   adc!: AVRADC;
   usart!: AVRUSART;
   hasProgram = false;
+  /** ESP32 sketch (WebAssembly); ready once espReady resolves */
+  esp: Esp32Runtime | null = null;
+  espReady: Promise<void> = Promise.resolve();
+  broker = new MqttBroker();
+  mcuKind: 'avr' | 'esp32' | null = null;
+  private espBoardId = '';
+  private espGen = 0;
+  private i2cCur: I2CDevice | null = null;
   serial = '';
   onSerial: ((chunk: string) => void) | null = null;
   inputs = new Map<string, boolean>(); // "partId:sub" -> held
@@ -885,6 +910,7 @@ export class Simulator {
   private mcuPins: McuPin[] = [];
   private mcuPower: { idx: number; v: number }[] = [];
   private mcuGnd: number[] = [];
+  private i2cPins = { sda: 'A4', scl: 'A5' };
 
   private lvl = new Float64Array(0);
   private root = new Int32Array(0);
@@ -897,12 +923,12 @@ export class Simulator {
     this.boot();
   }
 
-  get cycles() { return this.cpu && this.hasProgram ? this.cpu.cycles : this.idleCycles; }
+  get cycles() { return this.esp ? this.esp.nowUs * US : this.cpu && this.hasProgram ? this.cpu.cycles : this.idleCycles; }
   key(id: string, sub: string) { return !!this.inputs.get(`${id}:${sub}`); }
 
   /** I2C: is this device's SDA/SCL on the same nets as the MCU's A4/A5? (uses the last solve) */
   i2cWired(sda: number, scl: number) {
-    const m4 = this.mcuPins.find(m => m.name === 'A4'), m5 = this.mcuPins.find(m => m.name === 'A5');
+    const m4 = this.mcuPins.find(m => m.name === this.i2cPins.sda), m5 = this.mcuPins.find(m => m.name === this.i2cPins.scl);
     return !!m4 && !!m5 && this.root[sda] === this.root[m4.idx] && this.root[scl] === this.root[m5.idx];
   }
   devicePowered(vcc: number, gnd: number) {
@@ -919,12 +945,21 @@ export class Simulator {
     const cycles = Math.max(1, Math.round(us * US));
     if (this.cpu && this.hasProgram) { this.cpu.addClockEvent(() => { fn(); this.solve(); }, cycles); return; }
     // no firmware running: keep our own timeline (clock generators etc. in plain logic circuits)
-    const ev = { t: this.idleCycles + cycles, fn };
+    const ev = { t: this.cycles + cycles, fn };
     let i = this.events.length;
     while (i > 0 && this.events[i - 1].t > ev.t) i--;
     this.events.splice(i, 0, ev);
   }
   private events: { t: number; fn: () => void }[] = [];
+
+  /** run queued circuit events up to `now` (cycles) – used by the idle timeline and the ESP32 runtime */
+  fireDue(now: number) {
+    let guard = 0;
+    while (this.events.length && this.events[0].t <= now && guard++ < 200_000) {
+      const ev = this.events.shift()!;
+      ev.fn(); this.solve();
+    }
+  }
 
   private boot() {
     this.serial = '';
@@ -933,9 +968,25 @@ export class Simulator {
     this.trace = {};
     for (const p of DIGITAL_PINS) this.trace[p] = { t: [], v: [] };
     this.lastLogic = {};
-    this.hasProgram = /^:/m.test(this.hex);
     this.cpu = null;
     this.byId.clear();
+    this.esp?.dispose(); this.esp = null; this.i2cCur = null;
+    const gen = ++this.espGen;
+    const boardPart = this.project.parts.find(p => PARTS[p.type]?.board?.mcu);
+    this.mcuKind = boardPart ? (PARTS[boardPart.type].board!.mcu === 'esp32' ? 'esp32' : 'avr') : null;
+    this.espBoardId = this.mcuKind === 'esp32' ? boardPart!.id : '';
+    if (this.mcuKind === 'esp32') {
+      this.hasProgram = this.hex.startsWith('wasm:');
+      for (const k of Object.keys(this.trace)) delete this.trace[k];
+      const bytes = this.hasProgram ? decodeWasm(this.hex) : null;
+      this.espReady = bytes ? Esp32Runtime.create(bytes, this.espHost()).then(rt => {
+        if (gen !== this.espGen) { rt.dispose(); return; }
+        this.esp = rt; this.solve();
+      }).catch(e => { this.serial += `[could not start the ESP32 sketch: ${e?.message ?? e}]\r\n`; }) : Promise.resolve();
+      this.rebuild(this.project);
+      return;
+    }
+    this.hasProgram = /^:/m.test(this.hex);
     if (this.hasProgram) {
       const cpu = new CPU(parseHex(this.hex));
       this.cpu = cpu;
@@ -957,6 +1008,20 @@ export class Simulator {
   }
 
   reset() { this.boot(); }
+
+  private espHost() {
+    return {
+      onPinChange: () => this.solve(),
+      fireDue: (us: number) => this.fireDue(us * US),
+      serialOut: (t: string) => { this.serial = (this.serial + t).slice(-20000); this.onSerial?.(t); },
+      i2cStart: (addr: number, read: boolean) => { this.i2cCur?.stop(); this.i2cCur = this.i2cDevice(addr); this.i2cCur?.start(read); return !!this.i2cCur; },
+      i2cWrite: (v: number) => (this.i2cCur ? this.i2cCur.write(v) : false),
+      i2cRead: () => (this.i2cCur ? this.i2cCur.read() : 0xff),
+      i2cStop: () => { this.i2cCur?.stop(); this.i2cCur = null; },
+      wifiAvailable: () => (this.project.parts.find(p => p.id === this.espBoardId)?.props.wifi ?? 'on') !== 'off',
+      broker: this.broker,
+    };
+  }
   setHex(hex: string) { this.hex = hex; this.reset(); }
   update(project: Project) { this.project = project; this.rebuild(project); }
 
@@ -988,6 +1053,15 @@ export class Simulator {
           mcuTaken = true;
           for (const [pin, v] of Object.entries(def.board.power)) if (this.pinIndex.has(`${p.id}.${pin}`)) this.mcuPower.push({ idx: ix(pin), v });
           for (const g of def.board.gnd) this.mcuGnd.push(ix(g));
+          this.i2cPins = def.board.i2c ?? { sda: 'A4', scl: 'A5' };
+          if (def.board.mcu === 'esp32') {
+            const named: Record<string, number> = { VP: 36, VN: 39, TX0: 1, RX0: 3, TX2: 17, RX2: 16 };
+            for (const pn of def.pins) {
+              const d = /^D(\d+)$/.exec(pn.id), g = d ? +d[1] : named[pn.id];
+              if (g !== undefined) this.mcuPins.push({ name: pn.id, idx: ix(pn.id), port: null, bit: g, adc: -1, gpio: g });
+            }
+            continue;
+          }
           for (const pn of def.pins) {
             const d = /^D(\d+)$/.exec(pn.id), a = /^A(\d)$/.exec(pn.id);
             if (d) { const n = +d[1]; this.mcuPins.push({ name: pn.id, idx: ix(pn.id), port: n < 8 ? 'D' : 'B', bit: n < 8 ? n : n - 8, adc: -1 }); }
@@ -1025,17 +1099,19 @@ export class Simulator {
     const find = (x: number) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
     const lvl = new Float64Array(N);
     const pr = new Int8Array(N);
+    const pw: (Pwm | undefined)[] = new Array(N);
     const shorts = new Set<string>();
     const cycles = this.cycles;
     const ctx: Ctx = {
       find,
       union: (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) par[ra] = rb; },
-      drive: (i, v, p) => {
+      drive: (i, v, p, m) => {
         const r = find(i);
-        if (p > pr[r]) { lvl[r] = v; pr[r] = p; }
+        if (p > pr[r]) { lvl[r] = v; pr[r] = p; pw[r] = m; }
         else if (p === 3 && pr[r] === 3 && Math.abs(lvl[r] - v) > 0.01) shorts.add(`Short circuit at ${this.pinLabel[i]}: net driven to both ${+lvl[r].toFixed(2)} V and ${+v.toFixed(2)} V`);
       },
-      set: (i, v, p) => { const r = find(i); lvl[r] = v; pr[r] = p; },
+      set: (i, v, p, m) => { const r = find(i); lvl[r] = v; pr[r] = p; pw[r] = m; },
+      pwm: i => pw[find(i)],
       v: i => { const r = find(i); return pr[r] ? lvl[r] : NaN; },
       p: i => pr[find(i)],
       hi: i => { const r = find(i); return pr[r] && lvl[r] >= 2.5 ? 1 : 0; },
@@ -1044,12 +1120,13 @@ export class Simulator {
 
     const mcuState = new Map<string, PinState>();
     const run = this.cpu && this.hasProgram;
+    const esp = this.esp;
     if (run) for (const m of this.mcuPins) if (m.port) mcuState.set(m.name, this.ports[m.port].pinState(m.bit));
 
     for (let iter = 0; iter < 8; iter++) {
       par.set(this.base);
       for (const x of this.insts) x.merge?.(ctx);
-      lvl.fill(NaN); pr.fill(0); shorts.clear();
+      lvl.fill(NaN); pr.fill(0); pw.fill(undefined); shorts.clear();
       for (const g of this.mcuGnd) ctx.drive(g, 0, 3);
       for (const s of this.mcuPower) ctx.drive(s.idx, s.v, 3);
       if (run) for (const m of this.mcuPins) {
@@ -1057,6 +1134,15 @@ export class Simulator {
         if (st === PinState.Low) ctx.drive(m.idx, 0, 3);
         else if (st === PinState.High) ctx.drive(m.idx, 5, 3);
         else if (st === PinState.InputPullUp) ctx.drive(m.idx, 5, 1);
+      }
+      if (esp) for (const m of this.mcuPins) {
+        const ps = esp.pins[m.gpio!];
+        if (!ps) continue;
+        if (ps.mode === 0x03 || ps.mode === 0x13) {
+          if (ps.pwm) ctx.drive(m.idx, 3.3, 3, ps.pwm);
+          else if (ps.mode === 0x03 || !ps.out) ctx.drive(m.idx, ps.out ? 3.3 : 0, 3);
+        } else if (ps.mode & 0x04) ctx.drive(m.idx, 3.3, 1);
+        else if (ps.mode & 0x08) ctx.drive(m.idx, 0, 1);
       }
       for (const x of this.insts) x.drive?.(ctx);
       for (let k = 0; k < 12; k++) { let ch = false; for (const x of this.insts) if (x.prop?.(ctx)) ch = true; if (!ch) break; }
@@ -1088,6 +1174,18 @@ export class Simulator {
         }
       }
     }
+    if (esp) for (const m of this.mcuPins) {
+      const v = ctx.v(m.idx), ps = esp.pins[m.gpio!];
+      const high = !Number.isNaN(v) && v >= 1.65;
+      esp.setInput(m.gpio!, high, Number.isNaN(v) ? 0 : Math.max(0, Math.min(3.3, v)));
+      const val = ps.mode === 0x03 ? (ps.pwm ? 1 : ps.out) : high ? 1 : 0;
+      if ((ps.mode !== 0 || this.trace[m.name]) && this.lastLogic[m.name] !== val) {
+        this.lastLogic[m.name] = val;
+        const tr = (this.trace[m.name] ??= { t: [], v: [] });
+        tr.t.push(cycles); tr.v.push(val);
+        if (tr.t.length > 60000) { tr.t.splice(0, 20000); tr.v.splice(0, 20000); }
+      }
+    }
     let outputsChanged = false;
     for (const x of this.insts) if (x.commit?.(ctx)) outputsChanged = true;
     if (outputsChanged) this.again++;
@@ -1096,6 +1194,12 @@ export class Simulator {
   // ---------------------------------------------------------------- run
   advance(ms: number): number {
     const want = Math.min(ms * (F_CPU / 1000) * this.speed, 600_000);
+    if (this.mcuKind === 'esp32' && this.hasProgram) {
+      if (!this.esp) return 0;                                  // still loading
+      this.esp.runUntil((this.cycles + want) / US);
+      this.fireDue(this.cycles);
+      return want;
+    }
     if (!this.cpu || !this.hasProgram) {
       const target = this.idleCycles + want;
       let guard = 0;
@@ -1119,7 +1223,8 @@ export class Simulator {
   }
 
   sendSerial(text: string) {
-    if (!this.hasProgram) return;
+    if (this.esp) { this.esp.sendSerial(text); return; }
+    if (!this.hasProgram || !this.usart) return;
     for (const ch of text) this.usart.writeByte(ch.charCodeAt(0));
   }
 
@@ -1133,6 +1238,10 @@ export class Simulator {
       const l = x.live(cycles);
       parts[x.id] = l;
       if (l.burned) burned.push(x.id);
+    }
+    if (this.esp && this.espBoardId) {
+      const led = this.esp.pins[2];
+      parts[this.espBoardId] = { duty: led.mode === 0x03 ? (led.pwm ? led.pwm.duty : led.out) : 0, reading: this.esp.wifi.status === 3 ? (this.esp.mqttUp ? 'wifi+mqtt' : 'wifi') : '' };
     }
     const volts: Record<string, number | null> = {};
     for (const [k, i] of this.pinIndex) { const v = this.lvl[this.root[i]]; volts[k] = Number.isNaN(v) ? null : v; }

@@ -70,7 +70,7 @@ const BOARDS: Record<string, { variant: string; define: string; name: string }> 
   nano: { variant: 'eightanaloginputs', define: 'AVR_NANO', name: 'Arduino Nano' },
   promini: { variant: 'eightanaloginputs', define: 'AVR_PRO', name: 'Arduino Pro Mini' },
 };
-export const SUPPORTED_BOARDS = Object.keys(BOARDS);
+export const SUPPORTED_BOARDS = [...Object.keys(BOARDS), 'esp32'];
 
 const COMMON = (board: string) => ['-mmcu=atmega328p', '-DF_CPU=16000000L', '-DARDUINO=10806', `-DARDUINO_${BOARDS[board].define}`, '-DARDUINO_ARCH_AVR'];
 const CFLAGS = ['-c', '-g', '-Os', '-w', '-std=gnu11', '-ffunction-sections', '-fdata-sections'];
@@ -125,9 +125,9 @@ export function sketchToCpp(src: string): string {
 }
 
 // ------------------------------------------------------------------ libraries
-interface Lib { name: string; dir: string; srcDir: string; headers: Set<string> }
+export interface Lib { name: string; dir: string; srcDir: string; headers: Set<string> }
 let libIndex: Lib[] | null = null;
-function libraries(): Lib[] {
+export function libraries(): Lib[] {
   if (libIndex) return libIndex;
   const base = join(ROOT, 'libraries');
   libIndex = readdirSync(base).filter(n => statSync(join(base, n)).isDirectory()).map(name => {
@@ -142,7 +142,7 @@ export const libraryNames = () => libraries().map(l => l.name);
 
 const includesOfRaw = (src: string) => [...src.matchAll(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/gm)].map(m => m[1]);
 
-function sourcesIn(dir: string, recursive: boolean): string[] {
+export function sourcesIn(dir: string, recursive: boolean): string[] {
   const out: string[] = [];
   for (const f of readdirSync(dir)) {
     const p = join(dir, f), st = statSync(p);
@@ -152,12 +152,12 @@ function sourcesIn(dir: string, recursive: boolean): string[] {
   return out;
 }
 
-function resolveLibs(src: string): Lib[] {
+export function resolveLibs(src: string, exclude: Set<string> = new Set()): Lib[] {
   const found = new Map<string, Lib>();
   const queue = includesOfRaw(src);
   while (queue.length) {
     const h = basename(queue.shift()!);
-    const lib = libraries().find(l => l.headers.has(h));
+    const lib = libraries().find(l => l.headers.has(h) && !exclude.has(l.name));
     if (!lib || found.has(lib.name)) continue;
     found.set(lib.name, lib);
     for (const f of sourcesIn(lib.srcDir, lib.srcDir.endsWith('src')).concat([...lib.headers].map(x => join(lib.srcDir, x))))
@@ -213,7 +213,7 @@ export async function archive(key: string, files: string[], board: string, incs:
 /** Pre-compile the core and every bundled library for every board into `outDir/<key>/lib.a`. */
 export async function prebuildAll(outDir: string): Promise<string[]> {
   const made: string[] = [];
-  for (const board of SUPPORTED_BOARDS) {
+  for (const board of Object.keys(BOARDS)) {               // AVR boards; the ESP32 compiles to WebAssembly separately
     const put = async (key: string, files: string[], incs: string[]) => {
       const h = archiveKey(key, files, board, incs);
       const a = await archive(key, files, board, incs);
@@ -227,7 +227,7 @@ export async function prebuildAll(outDir: string): Promise<string[]> {
   return made;
 }
 
-function parseDiagnostics(log: string, userFile: string): Diagnostic[] {
+export function parseDiagnostics(log: string, userFile: string): Diagnostic[] {
   const out: Diagnostic[] = [];
   for (const line of log.split('\n')) {
     const m = /^(.*?):(\d+):(?:(\d+):)?\s*(fatal error|error|warning|note):\s*(.*)$/.exec(line);
@@ -236,7 +236,7 @@ function parseDiagnostics(log: string, userFile: string): Diagnostic[] {
   }
   return out;
 }
-const tidyLog = (log: string, dir: string) => log.split(dir + '/').join('').replace(/^In file included from[^\n]*\n/gm, '');
+export const tidyLog = (log: string, dir: string) => log.split(dir + '/').join('').replace(/^In file included from[^\n]*\n/gm, '');
 
 async function sizes(elf: string): Promise<{ flash?: number; ram?: number }> {
   try {
@@ -280,6 +280,7 @@ export function checkSource(src: string): string | null {
 }
 
 export async function build(source: string, board = 'uno'): Promise<BuildResult> {
+  if (board === 'esp32') { const { buildEsp32 } = await import('./esp32.js'); return buildEsp32(source); }
   if (!BOARDS[board]) board = 'uno';
   const kind = isArduinoSketch(source) ? 'arduino' : 'c';
   const blocked = checkSource(source);

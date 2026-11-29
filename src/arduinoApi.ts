@@ -35,6 +35,12 @@ export const ARDUINO_GLOBALS: Completion[] = [
   ...['A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'].map(c => k(c, 'analog pin')),
   ...['byte', 'boolean', 'bool', 'word', 'String', 'unsigned long', 'uint8_t', 'uint16_t', 'int16_t', 'uint32_t'].map(c => k(c, 'type', 'type')),
   k('Serial', 'HardwareSerial – USB/UART', 'variable'),
+  k('WiFi', 'ESP32 Wi-Fi (simulated)', 'variable'),
+  ...['WL_CONNECTED', 'INPUT_PULLDOWN'].map(c => k(c, 'constant')),
+  fn('ledcAttach', 'ledcAttach(${pin}, ${5000}, ${8});', 'ESP32: (pin, Hz, bits)', 'Attach a PWM channel to a pin (Arduino-ESP32 3.x).'),
+  fn('ledcWrite', 'ledcWrite(${pin}, ${duty});', 'ESP32: (pin, duty)', 'Set PWM duty.'),
+  snip('#include <WiFi.h>\n#include <PubSubClient.h>\nWiFiClient net;\nPubSubClient mqtt(net);', { label: 'PubSubClient', detail: 'ESP32 library', info: 'MQTT: setServer, connect, publish, subscribe, setCallback, loop', type: 'class' }),
+  snip('#include <ESP32Servo.h>\nServo ${servo};', { label: 'ESP32Servo', detail: 'ESP32 library', info: 'attach(pin), write(angle)', type: 'class' }),
   snip('#include <LiquidCrystal.h>\nLiquidCrystal lcd(${12}, ${11}, ${5}, ${4}, ${3}, ${2});', { label: 'LiquidCrystal', detail: 'library', info: 'HD44780 16×2 LCD (RS, E, D4–D7)', type: 'class' }),
   snip('#include <Servo.h>\nServo ${servo};', { label: 'Servo', detail: 'library', info: 'attach(pin), write(angle 0–180)', type: 'class' }),
   snip('#include <DHT.h>\nDHT dht(${2}, DHT22);', { label: 'DHT', detail: 'library', info: 'DHT11/22: begin(), readTemperature(), readHumidity()', type: 'class' }),
@@ -76,6 +82,8 @@ const MEMBERS: Record<string, Completion[]> = {
   MPU6050: ['initialize();', 'testConnection()', 'getMotion6(&${ax}, &${ay}, &${az}, &${gx}, &${gy}, &${gz});', 'getAcceleration(&${x}, &${y}, &${z});', 'getRotation(&${x}, &${y}, &${z});', 'getTemperature()', 'setFullScaleAccelRange(MPU6050_ACCEL_FS_${2});']
     .map(t => fn(t.split('(')[0], t, 'MPU6050', '')),
   Wire: ['begin();', 'beginTransmission(${0x3C});', 'write(${byte});', 'endTransmission()', 'requestFrom(${0x68}, ${6});', 'available()', 'read()', 'setClock(${400000});'].map(t => fn(t.split('(')[0], t, 'TwoWire', '')),
+  WiFi: ['begin(${"ssid"}, ${"password"});', 'status()', 'localIP()', 'disconnect();', 'macAddress()', 'RSSI()'].map(t => fn(t.split('(')[0], t, 'WiFi', '')),
+  PubSubClient: ['setServer(${"broker.local"}, ${1883});', 'setCallback(${callback});', 'connect(${"client-id"})', 'connected()', 'publish(${"topic"}, ${"payload"});', 'subscribe(${"topic"});', 'loop();'].map(t => fn(t.split('(')[0], t, 'PubSubClient', '')),
   Keypad: ['getKey()', 'waitForKey()', 'getState()', 'setDebounceTime(${10});', 'setHoldTime(${500});'].map(t => fn(t.split('(')[0], t, 'Keypad', '')),
 };
 
@@ -83,7 +91,8 @@ const MEMBERS: Record<string, Completion[]> = {
 function typeOfVar(doc: string, name: string): string | null {
   if (name === 'Serial') return 'Serial';
   if (name === 'Wire') return 'Wire';
-  const m = new RegExp(`\\b(LiquidCrystal_I2C|LiquidCrystal|Servo|DHT|Stepper|Keypad|Adafruit_SSD1306|Adafruit_BMP280|MPU6050)\\s+${name}\\b`).exec(doc);
+  if (name === 'WiFi') return 'WiFi';
+  const m = new RegExp(`\\b(LiquidCrystal_I2C|LiquidCrystal|Servo|DHT|Stepper|Keypad|Adafruit_SSD1306|Adafruit_BMP280|MPU6050|PubSubClient)\\s+${name}\\b`).exec(doc);
   return m ? m[1] : null;
 }
 
@@ -114,5 +123,31 @@ void loop() {
   delay(500);
   digitalWrite(LED_BUILTIN, LOW);
   delay(500);
+}
+`;
+
+export const NEW_ESP32_SKETCH = `// New ESP32 sketch. Wi-Fi and MQTT go to CircuitForge's built-in broker (see the IoT / MQTT tab).
+#include <WiFi.h>
+#include <PubSubClient.h>
+
+WiFiClient net;
+PubSubClient mqtt(net);
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+  WiFi.begin("CircuitForge-WiFi", "simulated");
+  while (WiFi.status() != WL_CONNECTED) delay(250);
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+  mqtt.setServer("broker.local", 1883);
+  mqtt.connect("my-esp32");
+}
+
+void loop() {
+  digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
+  mqtt.publish("demo/uptime", String(millis() / 1000));
+  mqtt.loop();
+  delay(1000);
 }
 `;

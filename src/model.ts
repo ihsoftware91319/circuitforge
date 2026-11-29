@@ -58,7 +58,9 @@ export interface DrawCtx {
 export type InputHit = { momentary?: string; toggle?: Record<string, any> } | null;
 
 export interface BoardInfo {
-  mcu: 'atmega328p' | null;   // null = drawing only, no emulator yet
+  mcu: 'atmega328p' | 'esp32' | null;   // null = drawing only, no emulator yet
+  /** I2C pin ids (default A4 / A5) */
+  i2c?: { sda: string; scl: string };
   power: Record<string, number>; // pin id -> volts it supplies
   gnd: string[];
 }

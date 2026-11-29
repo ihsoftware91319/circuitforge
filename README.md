@@ -23,11 +23,11 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 ## What's in it
 
-**78 parts in 13 categories** – 73 with simulation models, 5 drawing-only (marked *visual* in the library).
+**78 parts in 13 categories** – 74 with simulation models, 4 drawing-only (marked *visual* in the library).
 
 | Category | Parts (simulated unless marked) |
 |---|---|
-| Boards | Arduino Uno, Nano (incl. analog-only A6/A7), Pro Mini 5V · ESP32 DevKit *visual* · Raspberry Pi Pico *visual* |
+| Boards | Arduino Uno, Nano (incl. analog-only A6/A7), Pro Mini 5V, **ESP32 DevKit** (see below) · Raspberry Pi Pico *visual* |
 | Passive | Resistor, potentiometer, slide pot, diode · capacitor, inductor, crystal *visual* |
 | Semiconductors | NPN, PNP, N-MOSFET (switch models) |
 | Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), buzzer (plays audio, measures frequency) |
@@ -42,7 +42,7 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).
 
-**20 examples** (19 Arduino sketches + a no-MCU logic lab): Blink, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner.
+**23 examples** (19 Arduino sketches, 3 ESP32 sketches, a no-MCU logic lab): Blink, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner.
 
 **Editor:** fuzzy search by function, favorites, recents, Ctrl+K palette, undo/redo, auto-routed wires with manual bends (click empty space while wiring), net highlight, outline, inspector with live pin voltages, light/dark theme.
 
@@ -78,10 +78,29 @@ Write normal **Arduino sketches** in the Code tab: `setup()` / `loop()`, `pinMod
   Other libraries (NeoPixel, etc.) are not available yet.
 * ESP32 / Pico code cannot run yet; the editor says so when the design only has one of those boards.
 
+## ESP32
+
+ESP32 sketches use the Arduino-ESP32 API and compile to **WebAssembly**, which runs in the browser against a
+CircuitForge implementation of that API (`esp32/`). It is a *behavioural* model, not an Xtensa CPU emulator:
+
+* Works: `pinMode` / `digitalWrite` / `digitalRead` at 3.3 V (incl. `INPUT_PULLDOWN`), 12-bit `analogRead` on any pin,
+  LEDC PWM (2.x channel API and 3.x `ledcAttach`), `analogWrite`, `tone`, `attachInterrupt`, `millis` / `micros` /
+  `delay`, `pulseIn`, `Serial` (incl. `printf`), `String`, `Wire` on GPIO21/22 (all I²C parts work), `ESP32Servo`,
+  and the bundled libraries (DHT, SSD1306, LiquidCrystal_I2C, BMP280, MPU6050, Keypad, Stepper…).
+* **Wi-Fi and MQTT are simulated**: `WiFi.begin()` connects after ~1 s of simulated time (toggle the board's *Wi-Fi
+  network* property to test reconnect logic); `PubSubClient` talks to a built-in broker that the **IoT / MQTT** tab
+  watches and publishes to.
+* Not modelled: real radio/TCP (no HTTP to the internet yet), Bluetooth, FreeRTOS tasks, ESP-IDF / register-level code,
+  deep sleep, cycle-accurate timing (time advances in `delay()` and a little on every hardware call).
+* Compiling ESP32 sketches needs clang with the wasm32-wasi target, wasm-ld and binaryen
+  (`sudo apt install clang lld wasi-libc libclang-rt-18-dev-wasm32 binaryen`) on the machine running the app.
+  The Vercel deployment does not include that toolchain yet, so online it runs the ESP32 examples but cannot
+  compile new ESP32 code; AVR boards compile online as before.
+
 ## Honest limitations
 
 * **Digital-level solver, not SPICE.** Resistors pass logic levels; voltage dividers, RC timing, capacitors and analog transistor behaviour are not modelled. Planned: ngspice (WASM).
-* **One emulated MCU type** (ATmega328P). ESP32 / Pico are drawing-only; they need rp2040js and a QEMU/Renode backend.
+* AVR boards are emulated instruction by instruction; the ESP32 is a behavioural API model (see above); the Pico is drawing-only.
 * **I²C is modelled at the transaction level** (no bit timing, no pull-up requirement); SPI devices are not modelled yet.
 * Buzzer audio is a single voice; WS2812/NeoPixel and IR remote timing are not modelled yet.
 

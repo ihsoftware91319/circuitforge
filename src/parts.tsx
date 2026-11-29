@@ -682,14 +682,22 @@ export const PART_LIST: PartDef[] = [
     board: { ...AVR_BOARD, power: { VCC: 5 }, gnd: ['GND1', 'GND2'] },
   },
   {
-    type: 'esp32', name: 'ESP32 DevKit V1', prefix: 'U', category: BOARDS, sim: false,
-    tags: ['esp32', 'wifi', 'bluetooth', 'iot', 'espressif', 'mcu'],
-    description: 'Drawing only for now – ESP32 emulation needs a QEMU/Renode backend (planned).',
+    type: 'esp32', name: 'ESP32 DevKit V1', prefix: 'U', category: BOARDS, sim: true,
+    tags: ['esp32', 'wifi', 'bluetooth', 'iot', 'espressif', 'mcu', 'mqtt'],
+    description: 'Runs Arduino-ESP32 sketches (GPIO at 3.3 V, 12-bit ADC, LEDC PWM, I²C on 21/22, Serial, simulated Wi-Fi + MQTT). Behavioural model of the Arduino API – not instruction-level.',
     w: 300, h: 120,
     pins: [...row(['EN', 'VP', 'VN', 'D34', 'D35', 'D32', 'D33', 'D25', 'D26', 'D27', 'D14', 'D12', 'D13', 'GND1:GND', 'VIN'], 0),
       ...row(['D23', 'D22', 'TX0', 'RX0', 'D21', 'D19', 'D18', 'D5', 'TX2', 'RX2', 'D4', 'D2', 'D15', 'GND2:GND', '3V3:3V3'], 120)],
-    props: [], defaults: {}, draw: board('ESP32 DEVKIT', '#1e1e1e', 'ESP-WROOM-32'),
-    board: { mcu: null, power: { '3V3': 3.3 }, gnd: ['GND1', 'GND2'] },
+    props: [{ key: 'wifi', label: 'Wi-Fi network', type: 'select', options: ['on', 'off'] }], defaults: { wifi: 'on' },
+    draw: c => (
+      <g>
+        {board('ESP32 DEVKIT', '#1e1e1e', 'ESP-WROOM-32')(c)}
+        <circle cx={c.w - 40} cy={c.h / 2 + 18} r={4} fill={(c.live.duty ?? 0) > 0.02 ? '#4dabf7' : '#102a43'} style={glow(c.live.duty ?? 0, '#4dabf7')} />
+        <text x={c.w - 32} y={c.h / 2 + 21} fontSize={6} fill="#cfd8dc">GPIO2</text>
+        {c.live.reading && <text x={30} y={c.h / 2 + 21} fontSize={6.5} fill="#69db7c" fontFamily={MONO}>{c.live.reading === 'wifi+mqtt' ? '● Wi-Fi ● MQTT' : '● Wi-Fi'}</text>}
+      </g>
+    ),
+    board: { mcu: 'esp32', power: { '3V3': 3.3, VIN: 5 }, gnd: ['GND1', 'GND2'], i2c: { sda: 'D21', scl: 'D22' } }, optional: ['EN'],
   },
   {
     type: 'pico', name: 'Raspberry Pi Pico', prefix: 'U', category: BOARDS, sim: false,

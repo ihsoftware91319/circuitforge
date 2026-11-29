@@ -4,11 +4,13 @@ import { useStore } from '../store';
 import { reset, run, useLive } from '../sim/runtime';
 import { compile, type CompileResult } from '../compile';
 import { CodeEditor, type EditorApi } from './CodeEditor';
-import { NEW_SKETCH } from '../arduinoApi';
+import { NEW_ESP32_SKETCH, NEW_SKETCH } from '../arduinoApi';
 import { downloadSketch } from './Projects';
 
+const ESP_LIBS = ['WiFi', 'PubSubClient', 'ESP32Servo', 'Wire', 'Adafruit_SSD1306', 'LiquidCrystal_I2C', 'Adafruit_BMP280', 'MPU6050', 'DHT', 'Keypad', 'Stepper', 'LiquidCrystal'];
 const LIBS = ['Adafruit_SSD1306', 'LiquidCrystal_I2C', 'Adafruit_BMP280', 'MPU6050', 'LiquidCrystal', 'Servo', 'DHT', 'Stepper', 'Keypad', 'Wire', 'SPI', 'EEPROM', 'SoftwareSerial'];
 const FLASH = 32256, RAM = 2048;
+const isEsp = (t?: string) => t === 'esp32';
 
 export function FirmwarePanel() {
   const fw = useStore(s => s.project.firmware);
@@ -60,12 +62,12 @@ export function FirmwarePanel() {
         <span className="spacer" />
         <button className="btn" onClick={copyCode} title="Copy the whole sketch to the clipboard">{copied ? '✓ Copied' : 'Copy code'}</button>
         <button className="btn" onClick={() => downloadSketch()} title="Download the sketch">⭳</button>
-        <button className="btn" onClick={() => setFirmware(NEW_SKETCH)} title="Replace the code with an empty sketch">New sketch</button>
+        <button className="btn" onClick={() => setFirmware(isEsp(board?.type) ? NEW_ESP32_SKETCH : NEW_SKETCH)} title="Replace the code with an empty sketch">New sketch</button>
       </div>
 
       <div className="fw-target">
         {def ? (
-          <span className={`tag ${canRun ? "" : "warn"}`}>{def.name}{canRun ? ' · ATmega328P' : ' · not emulated yet'}</span>
+          <span className={`tag ${canRun ? "" : "warn"}`}>{def.name}{!canRun ? ' · not emulated yet' : def.board?.mcu === 'esp32' ? ' · Arduino-ESP32 API (simulated)' : ' · ATmega328P'}</span>
         ) : <span className="tag warn">No board in the design</span>}
         <span className="tag">{isC ? 'AVR C' : 'Arduino sketch (.ino)'}</span>
         <span className={`state ${dirty ? 'dirty' : 'ok'}`}>{dirty ? '● edited – compile to run it' : status !== 'stopped' ? '✔ running this code' : '✔ compiled'}</span>
@@ -88,7 +90,9 @@ export function FirmwarePanel() {
             {result.ok ? (
               <div className="okline">
                 ✔ Compiled{warnings.length ? ` with ${warnings.length} warning${warnings.length > 1 ? 's' : ''}` : ''}
-                {result.flash !== undefined && <> · flash <b>{result.flash}</b> B ({Math.round((result.flash / FLASH) * 100)}%) · RAM <b>{result.ram}</b> B ({Math.round(((result.ram ?? 0) / RAM) * 100)}%)</>}
+                {result.flash !== undefined && (isEsp(board?.type)
+                  ? <> · program <b>{Math.round(result.flash / 1024)}</b> KB</>
+                  : <> · flash <b>{result.flash}</b> B ({Math.round((result.flash / FLASH) * 100)}%) · RAM <b>{result.ram}</b> B ({Math.round(((result.ram ?? 0) / RAM) * 100)}%)</>)}
                 {result.libraries?.length ? <> · {result.libraries.join(', ')}</> : null}
               </div>
             ) : (
@@ -107,7 +111,7 @@ export function FirmwarePanel() {
 
       <div className="fw-libs">
         <span className="muted">Libraries:</span>
-        {LIBS.map(l => <button key={l} className="chip" onClick={() => insertInclude(l)} title={`Insert #include <${l}.h>`}>{l}</button>)}
+        {(isEsp(board?.type) ? ESP_LIBS : LIBS).map(l => <button key={l} className="chip" onClick={() => insertInclude(l)} title={`Insert #include <${l}.h>`}>{l}</button>)}
       </div>
     </div>
   );

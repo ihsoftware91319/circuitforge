@@ -12,7 +12,7 @@ import type { PartInst, Project } from '../src/model';
 let failures = 0, passes = 0;
 const check = (name: string, cond: boolean, info = '') => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${name} ${info}`); cond ? passes++ : failures++; };
 const hexOf = (id: string) => readFileSync(`src/examples/${id}.hex`, 'utf8');
-const fw = (id: string, ext: string) => { try { return readFileSync(ext === 'ino' ? `firmware/${id}.ino` : `src/examples/${id}.hex`, 'utf8'); } catch { return ''; } };
+const fw = (id: string, ext: string) => { for (const f of ext === 'ino' ? [`firmware/${id}.ino`] : [`src/examples/${id}.hex`, `src/examples/${id}.esp32`]) { try { return readFileSync(f, 'utf8'); } catch { /* next */ } } return ''; };
 const load = (id: string) => EXAMPLES.find(e => e.id === id)!.make(fw(id, 'ino'), fw(id, 'hex'));
 const sim = (id: string) => { const p = load(id); return { p, s: new Simulator(p, p.firmware.hex) }; };
 const run = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 10) s.advance(10); };
@@ -371,6 +371,53 @@ const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.a
   check('Touch sensor HIGH while touched', t0 === 'L' && t1 === 'H', `${t0} -> ${t1}`);
   const f0 = reading(s, 'pf'); setProp(p, s, 'f', { flame: 'yes' }); idle(s, 5); const f1 = reading(s, 'pf');
   check('Flame sensor DO goes LOW on flame', f0 === 'H' && f1 === 'L', `${f0} -> ${f1}`);
+}
+
+// ================================================================ ESP32 (WebAssembly runtime)
+async function espSim(id: string) { const p = load(id); const s = new Simulator(p, p.firmware.hex); await s.espReady; return { p, s }; }
+{
+  const { s } = await espSim('esp32blink');
+  check('ESP32 runtime starts', !!s.esp && !s.esp.error, s.esp?.error ?? '');
+  run(s, 50);
+  check('ESP32 Serial.println works', s.serial.includes('ESP32 ready'), JSON.stringify(s.serial.slice(0, 40)));
+  const leds: number[] = [], board: number[] = [];
+  for (let i = 0; i < 24; i++) { run(s, 50); const snap = s.snapshot(); leds.push(snap.parts['led1'].duty ?? 0); board.push(snap.parts['esp'].duty ?? 0); }
+  check('ESP32 LEDC PWM fades the LED (brightness varies)', Math.max(...leds) > 0.6 && Math.min(...leds) < 0.3 && new Set(leds.map(v => Math.round(v * 10))).size >= 4, leds.map(v => v.toFixed(1)).join(' '));
+  check('ESP32 on-board LED (GPIO2) blinks', board.some(v => v > 0.5) && board.some(v => v < 0.5));
+  check('ESP32 Serial.printf + millis()', /uptime \d+ ms/.test(s.serial), JSON.stringify(s.serial.slice(-30)));
+}
+{
+  const { p, s } = await espSim('esp32mqtt');
+  run(s, 1600);
+  check('ESP32 Wi-Fi connects and gets an IP', s.serial.includes('connected, IP 192.168.1.42'), JSON.stringify(s.serial.slice(0, 120)));
+  check('ESP32 MQTT connects', s.serial.includes('MQTT connected'));
+  run(s, 2600);
+  const temps = s.broker.log.filter(m => m.topic === 'home/room/temperature').map(m => m.payload);
+  check('ESP32 publishes DHT22 temperature over MQTT', temps.includes('24.0'), JSON.stringify(temps));
+  check('ESP32 publishes humidity', s.broker.log.some(m => m.topic === 'home/room/humidity' && m.payload === '55.0'));
+  const before = s.snapshot().parts['led1'].duty ?? 0;
+  s.broker.connect('test-ui', () => {}); s.broker.publish('test-ui', 'home/room/led', 'on', false, 0);
+  run(s, 100); run(s, 60);
+  const after = s.snapshot().parts['led1'].duty ?? 0;
+  check('MQTT message from the dashboard switches the ESP32 LED', before < 0.1 && after > 0.9 && s.serial.includes('<- home/room/led: on'), `${before} -> ${after}`);
+  setProp(p, s, 'esp', { wifi: 'off' }); run(s, 500);
+  const down = !s.esp!.mqttUp;
+  setProp(p, s, 'esp', { wifi: 'on' }); s.serial = ''; run(s, 3000);
+  check('ESP32 reconnects after a Wi-Fi outage', down && s.serial.includes('MQTT connected'), JSON.stringify(s.serial.slice(0, 80)));
+  setProp(p, s, 'dht1', { temp: 31.5 }); run(s, 2200);
+  check('ESP32 follows a sensor change (31.5 C published)', s.broker.log.some(m => m.topic === 'home/room/temperature' && m.payload === '31.5'));
+}
+{
+  const font = readFileSync('arduino/libraries/Adafruit_GFX/src/cf_font5x7.h', 'utf8');
+  const glyph = (ch: string) => font.split('\n').find(l => l.includes(ch === ' ' ? '// 32  ' : `// ${ch.charCodeAt(0)} ${ch}`))?.match(/0x[0-9A-F]{2}/g)?.map(x => parseInt(x, 16)) ?? [0, 0, 0, 0, 0];
+  const { s } = await espSim('esp32oled');
+  run(s, 400);
+  const l = s.snapshot().parts['oled1'];
+  const word = 'ESP32 + OLED'.split('').flatMap(ch => [...glyph(ch), 0]);
+  check('ESP32 drives the OLED over I2C (GPIO21/22)', !!l.on && word.every((b, i) => l.fb![i] === b), `${[...(l.fb ?? []).slice(0, 6)]} vs ${word.slice(0, 6)}`);
+  const line2 = 'ADC34: 2048'.split('').flatMap(ch => [...glyph(ch), 0]);
+  const got = Array.from(l.fb!.slice(128, 128 + line2.length));
+  check('ESP32 12-bit ADC reads the pot at 50% as 2048 (shown on the OLED)', line2.every((b, i) => got[i] === b), `${got.slice(36, 60)} vs ${line2.slice(36, 60)}`);
 }
 
 // ================================================================ boards & encoder (compiled on the fly)
