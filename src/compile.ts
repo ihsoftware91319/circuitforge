@@ -13,7 +13,7 @@ export interface CompileResult {
 
 export async function compile(source: string, board: string): Promise<CompileResult> {
   const offline = (log: string): CompileResult => ({ ok: false, offline: true, log, diagnostics: [], kind: 'arduino' });
-  const HELP = 'Compiling needs the CircuitForge dev server, which runs avr-gcc. This hosted copy can run the bundled examples and edit code, but cannot compile it.\nRun it locally:  npm install && npm run dev';
+  const HELP = 'This online version cannot compile code: compiling needs the AVR compiler (avr-gcc), which only the local app runs. You can still edit code, run the bundled examples and save projects here.\nTo compile your own sketches, run CircuitForge on your computer:  git clone https://github.com/ihsoftware91319/circuitforge && cd circuitforge && npm install && npm run dev';
   try {
     const res = await fetch('/api/compile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, board }) });
     if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) {

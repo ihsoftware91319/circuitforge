@@ -47,6 +47,13 @@ Sensor values (temperature, distance, light, gas…) are sliders in the Properti
 
 **Instruments & checks:** logic analyzer, serial monitor, wires coloured by voltage, ERC (shorts, 3.3 V/5 V tied, LED without resistor, motor on a GPIO pin, floating pins).
 
+## Deploying (Vercel)
+
+The app is a static Vite site, so it deploys to Vercel as-is (`vercel.json` is included):
+import this repository at https://vercel.com/new and every push to `main` redeploys it.
+The deployed site runs the simulator, the examples, the editor and saved projects (stored in the browser).
+Compiling your own code needs `avr-gcc`, which Vercel does not provide, so compile with the local app (`npm run dev`).
+
 ## Coding
 
 Write normal **Arduino sketches** in the Code tab: `setup()` / `loop()`, `pinMode`, `digitalWrite`, `analogRead`,
