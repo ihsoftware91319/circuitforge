@@ -15,7 +15,8 @@ import { ESP32_ASYNC_IMPORTS } from '../src/sim/esp32.js';
 
 const run = promisify(execFile);
 const HERE = (() => { try { return dirname(fileURLToPath(import.meta.url)); } catch { return resolve(process.cwd(), 'server'); } })();
-const ESP = [resolve(HERE, '..', 'esp32'), resolve(process.cwd(), 'esp32')].find(d => existsSync(join(d, 'include', 'Arduino.h')))!;
+const ESP = [resolve(HERE, '..', 'esp32'), resolve(process.cwd(), 'esp32')].find(d => existsSync(join(d, 'include', 'Arduino.h')));
+const onPath = (cmd: string) => (process.env.PATH ?? '').split(':').concat(['/usr/bin', '/usr/local/bin']).some(d => d && existsSync(join(d, cmd)));
 const CACHE = join(tmpdir(), 'circuitforge-esp32-cache');
 /** core libraries of the AVR world that the ESP32 runtime replaces or does not support */
 const AVR_ONLY = new Set(['Wire', 'SPI', 'SoftwareSerial', 'EEPROM', 'Servo']);
@@ -28,7 +29,7 @@ const CC = [...COMMON, '-std=gnu11'];
 
 async function compileCached(file: string, incs: string[], quiet = true): Promise<string> {
   const isC = file.endsWith('.c');
-  const args = [...(isC ? CC : CXX), ...(quiet ? ['-w'] : []), '-isystem', join(ESP, 'include'), ...incs.map(i => `-I${i}`), '-c', file];
+  const args = [...(isC ? CC : CXX), ...(quiet ? ['-w'] : []), '-isystem', join(ESP!, 'include'), ...incs.map(i => `-I${i}`), '-c', file];
   const h = createHash('sha1').update(args.join(' ')).update(readFileSync(file));
   for (const d of incs) h.update(d);
   const key = h.digest('hex').slice(0, 20);
@@ -46,6 +47,8 @@ export async function buildEsp32(source: string): Promise<BuildResult> {
   if (kind === 'c') return { ok: false, kind, log: 'ESP32 sketches use setup() and loop() – a file with its own main() is only supported on the Arduino (AVR) boards.', diagnostics: [] };
   const blocked = checkSource(source);
   if (blocked) return { ok: false, kind, log: blocked, diagnostics: [] };
+  if (!ESP || !onPath('clang++') || !onPath('wasm-opt')) return { ok: false, kind, log: NO_TOOLCHAIN, diagnostics: [] };
+  const espDir = ESP;
   const dir = await mkdtemp(join(tmpdir(), 'cf-esp32-'));
   try {
     const libs = resolveLibs(source, AVR_ONLY);
@@ -54,9 +57,9 @@ export async function buildEsp32(source: string): Promise<BuildResult> {
     await writeFile(cpp, sketchToCpp(source));
     let sketchLog = '';
     try {
-      const r = await exec('clang++', [...CXX, '-Wall', '-Wno-unused-command-line-argument', '-isystem', join(ESP, 'include'), ...incs.map(i => `-I${i}`), '-c', cpp, '-o', join(dir, 'sketch.o')]);
+      const r = await exec('clang++', [...CXX, '-Wall', '-Wno-unused-command-line-argument', '-isystem', join(espDir, 'include'), ...incs.map(i => `-I${i}`), '-c', cpp, '-o', join(dir, 'sketch.o')]);
       sketchLog = r.stderr;
-      const objs = [join(dir, 'sketch.o'), await compileCached(join(ESP, 'src', 'core.cpp'), [])];
+      const objs = [join(dir, 'sketch.o'), await compileCached(join(espDir, 'src', 'core.cpp'), [])];
       for (const l of libs) for (const f of sourcesIn(l.srcDir, l.srcDir.endsWith('src'))) if (!f.endsWith('.S')) objs.push(await compileCached(f, incs));
       const raw = join(dir, 'raw.wasm'), out = join(dir, 'sketch.wasm');
       await exec('clang++', ['--target=wasm32-wasi', '-nostdlib++', '-mexec-model=reactor', '-Wl,--gc-sections', '-Wl,--strip-all', '-o', raw, ...objs]);
@@ -67,7 +70,7 @@ export async function buildEsp32(source: string): Promise<BuildResult> {
     } catch (e: any) {
       const rawLog = String(e?.stderr || e?.message || e);
       const log = tidyLog(rawLog, dir);
-      if (e?.code === 'ENOENT') return { ok: false, kind, log: 'The ESP32 compiler (clang with the wasm32-wasi target, wasm-ld and wasm-opt) is not installed on this server.\nLocally: sudo apt install clang lld wasi-libc libclang-rt-18-dev-wasm32 binaryen', diagnostics: [] };
+      if (e?.code === 'ENOENT') return { ok: false, kind, log: NO_TOOLCHAIN, diagnostics: [] };
       const missing = /fatal error: '([\w./]+\.h)' file not found/.exec(rawLog);
       const hint = missing ? `\n\nLibrary for "${missing[1]}" is not available for the ESP32. Available: WiFi, PubSubClient (MQTT), Wire, ESP32Servo, ${libraries().filter(l => !AVR_ONLY.has(l.name)).map(l => l.name).join(', ')}.` : '';
       const undef = [...rawLog.matchAll(/undefined symbol: ([\w:~<>]+)/g)].map(m => m[1]);
@@ -78,4 +81,5 @@ export async function buildEsp32(source: string): Promise<BuildResult> {
     rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
+const NO_TOOLCHAIN = 'ESP32 compiling is not available on this server: it needs clang (wasm32-wasi), wasm-ld and binaryen, which this deployment does not include.\nThe ESP32 examples still run here. To compile your own ESP32 sketches, run CircuitForge locally with:  sudo apt install clang lld wasi-libc libclang-rt-18-dev-wasm32 binaryen';
 void stat; void basename;

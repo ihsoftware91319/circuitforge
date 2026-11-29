@@ -8,7 +8,7 @@
     "api/compile.ts": {
       "maxDuration": 60,
       "memory": 1024,
-      "includeFiles": "{toolchain,arduino,server/prebuilt}/**"
+      "includeFiles": "{toolchain,arduino,esp32,server/prebuilt}/**"
     }
   }
 }
