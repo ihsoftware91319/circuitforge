@@ -1,0 +1,3 @@
+#!/bin/sh
+d=${0%/*}; R=$(cd "$d/../../.." && pwd)
+exec "$R/.glibc/ld-linux-x86-64.so.2" --library-path "$R/.glibc" --argv0 "$0" "$R/.elf/lib/avr/bin/ar" "$@"

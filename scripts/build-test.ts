@@ -89,5 +89,27 @@ void loop() { Serial.print("a6="); Serial.println(analogRead(A6)); delay(50); }`
   const cpp = sketchToCpp('#include <Servo.h>\nServo s;\nvoid setup() { f(); }\nvoid loop() {}\nvoid f() {}\n');
   check('generated code keeps #line mapping', /#line 3 "sketch\.ino"/.test(cpp) && /void f\(\);/.test(cpp), JSON.stringify(cpp.split('\n').slice(0, 8)));
 }
+// 8. the compile server is public: block attempts to read server files
+{
+  const bad: [string, string][] = [
+    ['absolute include', '#include "/proc/self/environ"\nvoid setup(){}\nvoid loop(){}'],
+    ['parent-dir include', '#include "../../../etc/passwd"\nvoid setup(){}\nvoid loop(){}'],
+    ['computed include', '#define F </etc/hostname>\n#include F\nvoid setup(){}\nvoid loop(){}'],
+    ['include_next', '#include_next <stdio.h>\nvoid setup(){}\nvoid loop(){}'],
+    ['asm .incbin', 'void setup(){ asm(".incbin \\"/etc/passwd\\""); }\nvoid loop(){}'],
+    ['macro-built .incbin', '#define S(x) #x\nvoid setup(){ asm(S(.incbin "/etc/passwd")); }\nvoid loop(){}'],
+    ['asm .include', 'void setup(){ asm(".include \\"/etc/passwd\\""); }\nvoid loop(){}'],
+    ['oversized source', '// ' + 'x'.repeat(120_000) + '\nvoid setup(){}\nvoid loop(){}'],
+  ];
+  for (const [name, src] of bad) {
+    const r = await build(src);
+    check(`blocked: ${name}`, !r.ok && !r.hex && /not allowed|only plain|library header|too large/.test(r.log), r.log.slice(0, 90));
+    if (name.includes('include') && !name.includes('asm')) check(`  …for the right reason (${name})`, name === 'computed include' ? /only plain/.test(r.log) : name === 'include_next' ? /include_next/.test(r.log) : /library header/.test(r.log), r.log.slice(0, 90));
+  }
+  const ok1 = await build('#include <avr/pgmspace.h>\n#include "Arduino.h"\nconst char m[] PROGMEM = "hi";\nvoid setup(){ Serial.begin(9600); Serial.println((const __FlashStringHelper*)m); }\nvoid loop(){}');
+  check('normal includes still allowed (<avr/pgmspace.h>, "Arduino.h")', ok1.ok, ok1.log.slice(0, 200));
+  const ok2 = await build('// see #include "/etc/passwd" in a comment, and the string "incbin" is fine in comments\nvoid setup(){}\nvoid loop(){}');
+  check('text inside comments is not treated as an include or .incbin', ok2.ok, ok2.log.slice(0, 120));
+}
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

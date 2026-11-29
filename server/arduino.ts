@@ -6,10 +6,10 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile, rename } from 'node:fs/promises';
+import { accessSync, chmodSync, constants as fsConstants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -17,6 +17,40 @@ const run = promisify(execFile);
 const ROOT = [process.env.CF_ARDUINO_ROOT, resolve(dirname(fileURLToPath(import.meta.url)), '..', 'arduino'), resolve(process.cwd(), 'arduino')]
   .find(p => p && existsSync(join(p, 'core', 'Arduino.h'))) ?? resolve(process.cwd(), 'arduino');
 const CACHE = join(tmpdir(), 'circuitforge-build-cache');
+const HERE = dirname(fileURLToPath(import.meta.url));
+/** Archives built ahead of time (scripts/prebuild.ts, run during deploys) – looked up before compiling. */
+const PREBUILT = [resolve(HERE, 'prebuilt'), resolve(process.cwd(), 'server', 'prebuilt')].find(existsSync);
+
+const onPath = (cmd: string) => (process.env.PATH ?? '').split(':').some(d => d && existsSync(join(d, cmd)));
+const BUNDLED = [process.env.CF_TOOLCHAIN, resolve(HERE, '..', 'toolchain', 'bin'), resolve(process.cwd(), 'toolchain', 'bin')]
+  .find(d => !!d && existsSync(join(d, 'avr-gcc')));
+/** Use the system avr-gcc when installed (local dev, macOS too); else the bundled Linux toolchain (Vercel). */
+let TOOLDIR = process.env.CF_TOOLCHAIN_MODE === 'bundled' ? BUNDLED : onPath('avr-gcc') ? undefined : BUNDLED;
+const tool = (name: string) => (TOOLDIR ? join(TOOLDIR, name) : name);
+export const toolchainInfo = () => (TOOLDIR ? `bundled (${TOOLDIR})` : 'system');
+/** Compilers run with a minimal environment so nothing secret is ever visible to user code. */
+const childEnv = () => ({ PATH: `${TOOLDIR ? TOOLDIR + ':' : ''}/usr/local/bin:/usr/bin:/bin`, TMPDIR: tmpdir(), LANG: 'C' });
+const exec = async (cmd: string, args: string[], timeout = 60_000) => { await prepareToolchain(); return run(tool(cmd), args, { timeout, env: childEnv(), maxBuffer: 8 * 1024 * 1024 }); };
+
+/**
+ * Deployments may drop the executable bit on bundled files (and /var/task is read-only).
+ * If so, copy the toolchain once to /tmp and restore the permissions there.
+ */
+let prepared: Promise<void> | null = null;
+function prepareToolchain(): Promise<void> {
+  if (!TOOLDIR) return Promise.resolve();
+  return (prepared ??= (async () => {
+    try { accessSync(join(TOOLDIR!, 'avr-gcc'), fsConstants.X_OK); return; } catch { /* fall through */ }
+    const src = resolve(TOOLDIR!, '..'), dst = join(tmpdir(), 'cf-toolchain');
+    if (!existsSync(join(dst, 'bin', 'avr-gcc'))) {
+      await rm(dst, { recursive: true, force: true });
+      await cp(src, dst, { recursive: true });
+      const walk = (d: string) => { for (const f of readdirSync(d)) { const p = join(d, f); const st = statSync(p); if (st.isDirectory()) walk(p); else if (!/\.(h|a|o|x\w*|md|la|state|specs?)$/.test(f) && !d.includes('/include')) chmodSync(p, 0o755); } };
+      walk(dst);
+    }
+    TOOLDIR = join(dst, 'bin');
+  })());
+}
 
 export interface Diagnostic { line: number; col: number; severity: 'error' | 'warning' | 'note'; message: string }
 export interface BuildResult {
@@ -136,7 +170,7 @@ async function compileFile(file: string, out: string, board: string, incs: strin
   const ext = extname(file);
   const cmd = ext === '.cpp' ? 'avr-g++' : 'avr-gcc';
   const flags = ext === '.cpp' ? CXXFLAGS : ext === '.S' ? ['-c', '-g', '-x', 'assembler-with-cpp'] : CFLAGS;
-  await run(cmd, [...flags, ...COMMON(board), ...incs.map(i => `-I${i}`), file, '-o', out], { timeout: 60_000 });
+  await exec(cmd, [...flags, ...COMMON(board), ...incs.map(i => `-I${i}`), file, '-o', out]);
 }
 
 async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>) {
@@ -144,23 +178,52 @@ async function pool<T>(items: T[], n: number, fn: (x: T) => Promise<void>) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
 
+/** Include path for compiling one library: the core plus that library's own dependency closure (stable cache keys). */
+function libIncs(board: string, lib: Lib): string[] {
+  const deps = resolveLibs([...lib.headers].map(h => `#include <${h}>`).join('\n'));
+  return [...coreIncs(board), ...deps.flatMap(l => [l.srcDir, join(l.srcDir, 'utility')].filter(existsSync))];
+}
+
 const coreIncs = (board: string) => [join(ROOT, 'core'), join(ROOT, 'variants', BOARDS[board].variant)];
 
-/** Build (or reuse) an archive of compiled sources; cached by content hash. */
-async function archive(key: string, files: string[], board: string, incs: string[]): Promise<string> {
-  // key on every source AND header the archive can see, so editing a .h also rebuilds it
+/** Cache key for an archive: compiler, board and the CONTENT of every source and visible header (paths relative to ./arduino). */
+function archiveKey(key: string, files: string[], board: string, incs: string[]): string {
   const headers = incs.filter(existsSync).flatMap(d => readdirSync(d).filter(f => /\.(h|hpp)$/.test(f)).map(f => join(d, f)));
-  const stamp = (f: string) => { const st = statSync(f); return `${f}:${st.mtimeMs}:${st.size}`; };
-  const h = createHash('sha1').update(key + board + incs.join() + files.map(stamp).join() + headers.map(stamp).join()).digest('hex').slice(0, 16);
+  const h = createHash('sha1').update(`v2|${key}|${board}|`);
+  for (const f of [...files, ...headers].sort()) h.update(relative(ROOT, f)).update(readFileSync(f));
+  return h.digest('hex').slice(0, 16);
+}
+
+/** Build (or reuse) an archive of compiled sources. */
+export async function archive(key: string, files: string[], board: string, incs: string[]): Promise<string> {
+  const h = archiveKey(key, files, board, incs);
+  if (PREBUILT && existsSync(join(PREBUILT, h, 'lib.a'))) return join(PREBUILT, h, 'lib.a');
   const dir = join(CACHE, h), a = join(dir, 'lib.a');
   if (existsSync(a)) return a;
   await mkdir(dir, { recursive: true });
   const objs: string[] = [];
   await pool(files, 8, async f => { const o = join(dir, `${objs.length}-${basename(f)}.o`); objs.push(o); await compileFile(f, o, board, incs); });
   const tmp = join(dir, `lib.${process.pid}.${Date.now()}.a`);
-  await run('avr-ar', ['rcs', tmp, ...objs]);
+  await exec('avr-ar', ['rcs', tmp, ...objs]);
   await rename(tmp, a);
   return a;
+}
+
+/** Pre-compile the core and every bundled library for every board into `outDir/<key>/lib.a`. */
+export async function prebuildAll(outDir: string): Promise<string[]> {
+  const made: string[] = [];
+  for (const board of SUPPORTED_BOARDS) {
+    const put = async (key: string, files: string[], incs: string[]) => {
+      const h = archiveKey(key, files, board, incs);
+      const a = await archive(key, files, board, incs);
+      await mkdir(join(outDir, h), { recursive: true });
+      await writeFile(join(outDir, h, 'lib.a'), await readFile(a));
+      made.push(`${board}:${key}`);
+    };
+    await put('core', sourcesIn(join(ROOT, 'core'), false), coreIncs(board));
+    for (const lib of libraries()) await put(`lib:${lib.name}`, sourcesIn(lib.srcDir, lib.srcDir.endsWith('src')), libIncs(board, lib));
+  }
+  return made;
 }
 
 function parseDiagnostics(log: string, userFile: string): Diagnostic[] {
@@ -176,24 +239,58 @@ const tidyLog = (log: string, dir: string) => log.split(dir + '/').join('').repl
 
 async function sizes(elf: string): Promise<{ flash?: number; ram?: number }> {
   try {
-    const { stdout } = await run('avr-size', ['-A', elf]);
+    const { stdout } = await exec('avr-size', ['-A', elf]);
     const sec = (n: string) => +(new RegExp(`^\\${n}\\s+(\\d+)`, 'm').exec(stdout)?.[1] ?? 0);
     return { flash: sec('.text') + sec('.data'), ram: sec('.data') + sec('.bss') };
   } catch { return {}; }
 }
 
-// ------------------------------------------------------------------ public entry
+// ------------------------------------------------------------------ source checks (the compile server is public)
+/** Remove comments only (string literals are kept – include names and asm strings matter here). */
+function stripCommentsOnly(src: string): string {
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i], n = src[i + 1];
+    if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i++; out += '\n'; continue; }
+    if (c === '/' && n === '*') { i += 2; while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') out += '\n'; i++; } i++; out += ' '; continue; }
+    if (c === '"' || c === "'") { const q = c; out += c; i++; while (i < src.length && src[i] !== q && src[i] !== '\n') { if (src[i] === '\\') { out += src[i++]; } out += src[i++]; } out += src[i] ?? ''; continue; }
+    out += c;
+  }
+  return out;
+}
+const MAX_SOURCE = 100_000;
+/** Reject code that tries to read files from the server into compiler output or the firmware image. */
+export function checkSource(src: string): string | null {
+  if (src.length > MAX_SOURCE) return `The sketch is too large (${Math.round(src.length / 1024)} KB, limit ${MAX_SOURCE / 1000} KB).`;
+  const clean = stripCommentsOnly(src);
+  const lines = clean.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*#\s*(include_next|import)\b/.test(l)) return `Line ${i + 1}: #include_next / #import are not allowed.`;
+    const inc = /^\s*#\s*include\b(.*)$/.exec(l);
+    if (inc) {
+      const m = /^\s*[<"]([A-Za-z0-9_\-./+]+)[>"]\s*$/.exec(inc[1]);
+      if (!m) return `Line ${i + 1}: only plain #include <file.h> or "file.h" is supported.`;
+      if (m[1].startsWith('/') || m[1].split('/').includes('..')) return `Line ${i + 1}: includes must name a library header, not a file path.`;
+    }
+  }
+  if (/incbin|\.include\b/i.test(clean)) return 'Assembler file directives (.incbin / .include) are not allowed.';
+  return null;
+}
+
 export async function build(source: string, board = 'uno'): Promise<BuildResult> {
   if (!BOARDS[board]) board = 'uno';
   const kind = isArduinoSketch(source) ? 'arduino' : 'c';
+  const blocked = checkSource(source);
+  if (blocked) return { ok: false, kind, log: blocked, diagnostics: [] };
   const dir = await mkdtemp(join(tmpdir(), 'cf-build-'));
   try {
     const elf = join(dir, 'sketch.elf');
     if (kind === 'c') {
       await writeFile(join(dir, 'main.c'), source);
       try {
-        const { stderr } = await run('avr-gcc', ['-mmcu=atmega328p', '-DF_CPU=16000000UL', '-Os', '-Wall', '-o', elf, join(dir, 'main.c')], { timeout: 60_000 });
-        await run('avr-objcopy', ['-O', 'ihex', '-R', '.eeprom', elf, join(dir, 'sketch.hex')]);
+        const { stderr } = await exec('avr-gcc', ['-mmcu=atmega328p', '-DF_CPU=16000000UL', '-Os', '-Wall', '-o', elf, join(dir, 'main.c')]);
+        await exec('avr-objcopy', ['-O', 'ihex', '-R', '.eeprom', elf, join(dir, 'sketch.hex')]);
         return { ok: true, kind, hex: await readFile(join(dir, 'sketch.hex'), 'utf8'), log: tidyLog(stderr, dir), diagnostics: parseDiagnostics(stderr, 'main.c'), ...(await sizes(elf)) };
       } catch (e: any) {
         const log = tidyLog(String(e?.stderr || e?.message || e), dir);
@@ -206,11 +303,11 @@ export async function build(source: string, board = 'uno'): Promise<BuildResult>
     await writeFile(cpp, sketchToCpp(source));
     try {
       // the sketch itself gets warnings so the editor can show them
-      const sk = await run('avr-g++', [...CXXFLAGS.filter(f => f !== '-w'), '-Wall', ...COMMON(board), ...incs.map(i => `-I${i}`), cpp, '-o', join(dir, 'sketch.o')], { timeout: 60_000 });
+      const sk = await exec('avr-g++', [...CXXFLAGS.filter(f => f !== '-w'), '-Wall', ...COMMON(board), ...incs.map(i => `-I${i}`), cpp, '-o', join(dir, 'sketch.o')]);
       const core = await archive('core', sourcesIn(join(ROOT, 'core'), false), board, coreIncs(board));
-      const libArchives = await Promise.all(libs.map(l => archive(`lib:${l.name}`, sourcesIn(l.srcDir, l.srcDir.endsWith('src')), board, incs)));
-      await run('avr-gcc', ['-w', '-Os', '-g', '-Wl,--gc-sections', '-mmcu=atmega328p', '-o', elf, join(dir, 'sketch.o'), ...libArchives, core, `-L${dir}`, '-lm'], { timeout: 60_000 });
-      await run('avr-objcopy', ['-O', 'ihex', '-R', '.eeprom', elf, join(dir, 'sketch.hex')]);
+      const libArchives = await Promise.all(libs.map(l => archive(`lib:${l.name}`, sourcesIn(l.srcDir, l.srcDir.endsWith('src')), board, libIncs(board, l))));
+      await exec('avr-gcc', ['-w', '-Os', '-g', '-Wl,--gc-sections', '-mmcu=atmega328p', '-o', elf, join(dir, 'sketch.o'), ...libArchives, core, `-L${dir}`, '-lm']);
+      await exec('avr-objcopy', ['-O', 'ihex', '-R', '.eeprom', elf, join(dir, 'sketch.hex')]);
       const log = tidyLog(sk.stderr, dir);
       return { ok: true, kind, hex: await readFile(join(dir, 'sketch.hex'), 'utf8'), log, diagnostics: parseDiagnostics(log, 'sketch.ino'), libraries: libs.map(l => l.name), ...(await sizes(elf)) };
     } catch (e: any) {

@@ -13,12 +13,13 @@ export interface CompileResult {
 
 export async function compile(source: string, board: string): Promise<CompileResult> {
   const offline = (log: string): CompileResult => ({ ok: false, offline: true, log, diagnostics: [], kind: 'arduino' });
-  const HELP = 'This online version cannot compile code: compiling needs the AVR compiler (avr-gcc), which only the local app runs. You can still edit code, run the bundled examples and save projects here.\nTo compile your own sketches, run CircuitForge on your computer:  git clone https://github.com/ihsoftware91319/circuitforge && cd circuitforge && npm install && npm run dev';
+  const HELP = 'This copy of CircuitForge cannot reach a compile server, so it can run the bundled examples but not build your own code. Open the app from its own website (for example your Vercel deployment), which compiles online, or run it locally:  npm install && npm run dev';
   try {
     const res = await fetch('/api/compile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, board }) });
-    if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) {
-      return offline(HELP);
-    }
+    const json = (res.headers.get('content-type') ?? '').includes('json');
+    if (json && (res.ok || res.status === 429 || res.status === 400 || res.status === 500)) return (await res.json()) as CompileResult;
+    if (res.status === 504 || res.status === 502 || res.status === 503) return offline('The compile server took too long or is restarting. Try again in a few seconds.');
+    if (!res.ok || !json) return offline(HELP);
     return (await res.json()) as CompileResult;
   } catch (e) {
     return offline(`${HELP}\n\n(${String(e)})`);

@@ -49,10 +49,19 @@ Sensor values (temperature, distance, light, gas…) are sliders in the Properti
 
 ## Deploying (Vercel)
 
-The app is a static Vite site, so it deploys to Vercel as-is (`vercel.json` is included):
-import this repository at https://vercel.com/new and every push to `main` redeploys it.
-The deployed site runs the simulator, the examples, the editor and saved projects (stored in the browser).
-Compiling your own code needs `avr-gcc`, which Vercel does not provide, so compile with the local app (`npm run dev`).
+Import this repository at https://vercel.com/new; `vercel.json` sets everything up and every push to `main` redeploys.
+The deployment serves the app **and compiles sketches online**: `api/compile.ts` is a Vercel Function that runs
+the same build pipeline as the dev server, using the self-contained AVR toolchain in `toolchain/`.
+
+* `toolchain/` is built by `npm run toolchain` (from Ubuntu's gcc-avr / binutils-avr / avr-libc). Every program in it
+  starts through a bundled glibc loader, so it runs on hosts with an older glibc (Vercel uses Amazon Linux 2023);
+  this was verified inside an Ubuntu 20.04 (glibc 2.31) root, producing byte-identical firmware. Licences and source
+  pointers: `toolchain/SOURCES.md`.
+* The deploy pre-compiles the Arduino core and all bundled libraries (`npm run precompile-libs`), so a compile on a
+  fresh server only builds the sketch itself.
+* The endpoint is public, so it rejects code that tries to read server files (`#include` of absolute or `..` paths,
+  computed includes, `.incbin` / `.include`), runs the compiler with an empty environment, limits sketch size
+  (100 KB) and rate-limits each address (30 compiles per minute per server instance).
 
 ## Coding
 

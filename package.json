@@ -10,7 +10,9 @@
     "examples": "tsx scripts/build-examples.ts",
     "test:sim": "tsx scripts/sim-test.ts",
     "test:build": "tsx scripts/build-test.ts",
-    "test": "tsx scripts/build-test.ts && tsx scripts/sim-test.ts"
+    "test": "tsx scripts/build-test.ts && tsx scripts/sim-test.ts",
+    "precompile-libs": "tsx scripts/prebuild.ts",
+    "toolchain": "bash scripts/make-toolchain.sh"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
