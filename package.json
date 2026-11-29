@@ -12,7 +12,8 @@
     "test:build": "tsx scripts/build-test.ts",
     "test": "tsx scripts/build-test.ts && tsx scripts/sim-test.ts",
     "precompile-libs": "tsx scripts/prebuild.ts",
-    "toolchain": "bash scripts/make-toolchain.sh"
+    "toolchain": "bash scripts/make-toolchain.sh",
+    "test:vercel": "bash scripts/test-vercel-function.sh"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

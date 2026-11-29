@@ -1,7 +1,7 @@
 // Vercel serverless function: POST /api/compile {source, board} -> BuildResult.
 // Uses the bundled AVR toolchain (./toolchain) because Vercel's servers have no avr-gcc.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { build, SUPPORTED_BOARDS } from '../server/arduino';
+import { build, SUPPORTED_BOARDS } from '../server/arduino.js';
 
 const WINDOW_MS = 60_000, MAX_PER_WINDOW = 30;
 const hits = new Map<string, number[]>();

@@ -14,10 +14,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const ROOT = [process.env.CF_ARDUINO_ROOT, resolve(dirname(fileURLToPath(import.meta.url)), '..', 'arduino'), resolve(process.cwd(), 'arduino')]
+const ROOT = [process.env.CF_ARDUINO_ROOT, (() => { try { return resolve(dirname(fileURLToPath(import.meta.url)), '..', 'arduino'); } catch { return ''; } })(), resolve(process.cwd(), 'arduino')]
   .find(p => p && existsSync(join(p, 'core', 'Arduino.h'))) ?? resolve(process.cwd(), 'arduino');
 const CACHE = join(tmpdir(), 'circuitforge-build-cache');
-const HERE = dirname(fileURLToPath(import.meta.url));
+/** this file's directory; tolerant of being compiled to CommonJS, where import.meta.url is unavailable */
+const HERE = (() => { try { return dirname(fileURLToPath(import.meta.url)); } catch { return resolve(process.cwd(), 'server'); } })();
 /** Archives built ahead of time (scripts/prebuild.ts, run during deploys) – looked up before compiling. */
 const PREBUILT = [resolve(HERE, 'prebuilt'), resolve(process.cwd(), 'server', 'prebuilt')].find(existsSync);
 
