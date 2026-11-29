@@ -1,0 +1,141 @@
+import { PARTS } from '../parts';
+import { pinWorld, type PartInst, type Project, type Pt, type Rot } from '../model';
+
+type PSpec = [id: string, type: string, x: number, y: number, rot?: Rot, props?: Record<string, any>];
+/** ["part.pin", "part.pin", channel?] – a number routes the wire through that horizontal channel (y). */
+type Pair = [string, string, (number | Pt[])?];
+
+function build(name: string, specs: PSpec[], pairs: Pair[], source: string, hex: string): Project {
+  const counters: Record<string, number> = {};
+  const parts: PartInst[] = specs.map(([id, type, x, y, rot = 0, props = {}]) => {
+    const def = PARTS[type];
+    if (!def) throw new Error(`unknown part ${type}`);
+    counters[def.prefix] = (counters[def.prefix] ?? 0) + 1;
+    return { id, type, x, y, rot, ref: `${def.prefix}${counters[def.prefix]}`, props: { ...def.defaults, ...props } };
+  });
+  const at = (ref: string): Pt => {
+    const [pid, pn] = ref.split('.');
+    const part = parts.find(p => p.id === pid)!;
+    const def = PARTS[part.type];
+    const pin = def.pins.find(q => q.id === pn);
+    if (!pin) throw new Error(`no pin ${ref}`);
+    return pinWorld(part, def, pin);
+  };
+  const wires = pairs.map(([a, b, via], i) => {
+    const [pa, na] = a.split('.'), [pb, nb] = b.split('.');
+    at(b);
+    const v = typeof via === 'number' ? [{ x: at(a).x, y: via }] : via;
+    return { id: `w${i + 1}`, a: { part: pa, pin: na }, b: { part: pb, pin: nb }, ...(v ? { via: v } : {}) };
+  });
+  return { name, parts, wires, firmware: { source, hex, built: source } };
+}
+
+export interface ExampleInfo { id: string; title: string; blurb: string; make: (src: string, hex: string) => Project }
+
+const UNO: PSpec = ['uno', 'uno', 100, 200];
+// Uno header geometry (with the board at 100,200): Dn at x = 120 + 20n, y = 200; GND at (420,200).
+
+export const EXAMPLES: ExampleInfo[] = [
+  {
+    id: 'blink', title: 'Blink', blurb: 'The classic: D13 → 220 Ω → LED.',
+    make: (s, h) => build('Blink', [UNO, ['r1', 'resistor', 300, 90], ['led1', 'led', 410, 120]],
+      [['uno.D13', 'r1.a'], ['r1.b', 'led1.a'], ['led1.k', 'uno.GND3']], s, h),
+  },
+  {
+    id: 'button', title: 'Button + LED', blurb: 'Internal pull-up on D2; pressing the button lights D13.',
+    make: (s, h) => build('Button + LED', [UNO, ['r1', 'resistor', 300, 90], ['led1', 'led', 410, 120], ['sw1', 'button', 140, 130, 90], ['gnd1', 'gnd', 150, 90, 180]],
+      [['uno.D13', 'r1.a'], ['r1.b', 'led1.a'], ['led1.k', 'uno.GND3'], ['uno.D2', 'sw1.b'], ['sw1.a', 'gnd1.g']], s, h),
+  },
+  {
+    id: 'dimmer', title: 'Potentiometer dimmer', blurb: 'Reads A0, PWM-dims the LED on D9 and prints values on serial.',
+    make: (s, h) => build('Potentiometer dimmer', [
+      UNO, ['r1', 'resistor', 260, 90], ['led1', 'led', 370, 90], ['gnd1', 'gnd', 370, 170],
+      ['pot1', 'pot', 210, 420, 180, { position: 35 }], ['vcc1', 'vcc', 180, 400, 270], ['gnd2', 'gnd', 280, 400, 270],
+    ], [['uno.D9', 'r1.a'], ['r1.b', 'led1.a'], ['led1.k', 'gnd1.g'], ['uno.A0', 'pot1.sig'], ['pot1.vcc', 'vcc1.v'], ['pot1.gnd', 'gnd2.g']], s, h),
+  },
+  {
+    id: 'traffic', title: 'Traffic light', blurb: 'Three LEDs on D7 / D10 / D13 cycling red → green → yellow.',
+    make: (s, h) => {
+      const col = (n: string, x: number, color: string): PSpec[] => [[`r${n}`, 'resistor', x - 30, 150, 90], [`led${n}`, 'led', x - 10, 60, 180, { color }]];
+      return build('Traffic light', [UNO, ...col('1', 260, 'red'), ...col('2', 320, 'yellow'), ...col('3', 380, 'green'), ['gnd1', 'gnd', 310, 20, 180]], [
+        ['uno.D7', 'r1.b'], ['r1.a', 'led1.a'], ['led1.k', 'gnd1.g'],
+        ['uno.D10', 'r2.b'], ['r2.a', 'led2.a'], ['led2.k', 'gnd1.g'],
+        ['uno.D13', 'r3.b'], ['r3.a', 'led3.a'], ['led3.k', 'gnd1.g'],
+      ], s, h);
+    },
+  },
+  {
+    id: 'lcd', title: 'LCD 16×2 hello', blurb: 'HD44780 in 4-bit mode (LiquidCrystal wiring 12, 11, 5, 4, 3, 2) with an uptime counter.',
+    make: (s, h) => build('LCD 16×2 hello', [
+      UNO, ['lcd1', 'lcd1602', 60, -60],
+      ['g1', 'gnd', 60, 80], ['v1', 'vcc', 80, 80, 180], ['g2', 'gnd', 140, 80], ['v2', 'vcc', 340, 80, 180], ['g3', 'gnd', 360, 80],
+    ], [
+      ['lcd1.VSS', 'g1.g'], ['lcd1.VDD', 'v1.v'], ['lcd1.RW', 'g2.g'], ['lcd1.A', 'v2.v'], ['lcd1.K', 'g3.g'],
+      ['lcd1.RS', 'uno.D12', 180], ['lcd1.E', 'uno.D11', 170],
+      ['lcd1.D4', 'uno.D5', 120], ['lcd1.D5', 'uno.D4', 130], ['lcd1.D6', 'uno.D3', 140], ['lcd1.D7', 'uno.D2', 150],
+    ], s, h),
+  },
+  {
+    id: 'dht', title: 'DHT22 weather station', blurb: 'Real DHT22 single-wire protocol on D2; readings on the serial monitor. Change temp/humidity live.',
+    make: (s, h) => build('DHT22 weather station', [UNO, ['dht1', 'dht22', 130, 60], ['v1', 'vcc', 130, 160, 180], ['g1', 'gnd', 170, 160]],
+      [['dht1.DATA', 'uno.D2'], ['dht1.VCC', 'v1.v'], ['dht1.GND', 'g1.g']], s, h),
+  },
+  {
+    id: 'ultrasonic', title: 'Ultrasonic distance', blurb: 'HC-SR04 on D8 (trig) / D9 (echo), timed with Timer1. Move the distance slider.',
+    make: (s, h) => build('Ultrasonic distance', [UNO, ['us1', 'hcsr04', 230, 60], ['v1', 'vcc', 250, 140, 180], ['g1', 'gnd', 310, 140]],
+      [['us1.TRIG', 'uno.D8'], ['us1.ECHO', 'uno.D9'], ['us1.VCC', 'v1.v'], ['us1.GND', 'g1.g']], s, h),
+  },
+  {
+    id: 'servo', title: 'Servo sweep', blurb: '50 Hz hardware PWM on D9 sweeps an SG90 from 0° to 180°.',
+    make: (s, h) => build('Servo sweep', [UNO, ['sv1', 'servo', 230, 80], ['g1', 'gnd', 230, 160], ['v1', 'vcc', 260, 160, 180]],
+      [['sv1.SIG', 'uno.D9'], ['sv1.GND', 'g1.g'], ['sv1.VCC', 'v1.v']], s, h),
+  },
+  {
+    id: 'shift', title: '74HC595 Knight Rider', blurb: 'Shift register on D8/D9/D11 driving a bar graph – 3 pins, 7 outputs.',
+    make: (s, h) => build('74HC595 Knight Rider', [
+      UNO, ['sr1', 'hc595', 230, 100, 180], ['bar1', 'bargraph', 210, 20, 180],
+      ['gb', 'gnd', 300, -20, 180], ['gs', 'gnd', 210, 100, 90], ['go', 'gnd', 310, 170], ['vm', 'vcc', 250, 170, 180], ['vv', 'vcc', 370, 170, 180],
+    ], [
+      ['sr1.SHCP', 'uno.D8'], ['sr1.STCP', 'uno.D9'], ['sr1.DS', 'uno.D11'],
+      ['sr1.VCC', 'vv.v'], ['sr1.MR', 'vm.v'], ['sr1.OE', 'go.g'], ['sr1.GND', 'gs.g'], ['bar1.k', 'gb.g'],
+      ...[1, 2, 3, 4, 5, 6, 7].map(i => [`sr1.Q${i}`, `bar1.A${i + 1}`] as Pair),
+    ], s, h),
+  },
+  {
+    id: 'keypad', title: 'Keypad 4×4', blurb: 'Row/column scanning on D2–D9. Hold a key; it is printed on the serial monitor.',
+    make: (s, h) => build('Keypad 4×4', [UNO, ['kp1', 'keypad', 150, 0]],
+      ['R1', 'R2', 'R3', 'R4', 'C1', 'C2', 'C3', 'C4'].map((p, i) => [`kp1.${p}`, `uno.D${i + 2}`] as Pair), s, h),
+  },
+  {
+    id: 'counter7', title: '7-segment counter', blurb: 'Counts 0–9 on a common-cathode digit.',
+    make: (s, h) => build('7-segment counter', [UNO, ['ds1', 'seg7', 190, 20], ['g1', 'gnd', 230, -30, 180]], [
+      ['ds1.e', 'uno.D4'], ['ds1.d', 'uno.D5'], ['ds1.c', 'uno.D7'],
+      ['ds1.a', 'uno.D9', [{ x: 260, y: 10 }, { x: 300, y: 10 }]], ['ds1.b', 'uno.D10', [{ x: 280, y: 0 }, { x: 320, y: 0 }]],
+      ['ds1.f', 'uno.D3', [{ x: 220, y: 10 }, { x: 180, y: 10 }]], ['ds1.g', 'uno.D2', [{ x: 200, y: 0 }, { x: 160, y: 0 }]],
+      ['ds1.com', 'g1.g'],
+    ], s, h),
+  },
+  {
+    id: 'stepper', title: 'Stepper motor', blurb: '28BYJ-48 + ULN2003 half-stepping on D8–D11.',
+    make: (s, h) => build('Stepper motor', [UNO, ['m1', 'stepper', 270, 40], ['v1', 'vcc', 350, 150, 180], ['g1', 'gnd', 370, 150]],
+      [['m1.IN1', 'uno.D8'], ['m1.IN2', 'uno.D9'], ['m1.IN3', 'uno.D10'], ['m1.IN4', 'uno.D11'], ['m1.VCC', 'v1.v'], ['m1.GND', 'g1.g']], s, h),
+  },
+  {
+    id: 'motion', title: 'Motion light (PIR + relay)', blurb: 'PIR on D2 switches a relay on D7; the relay powers a lamp for 3 s. Click the PIR dome.',
+    make: (s, h) => build('Motion light (PIR + relay)', [
+      UNO, ['pir1', 'pir', 120, 80], ['v1', 'vcc', 130, 170, 180], ['g1', 'gnd', 170, 170],
+      ['k1', 'relay', 210, 80], ['v2', 'vcc', 210, 150, 180], ['g2', 'gnd', 230, 150], ['v3', 'vcc', 250, 40],
+      ['r1', 'resistor', 170, 40], ['led1', 'led', 110, 20, 90, { color: 'yellow' }], ['g3', 'gnd', 80, 70],
+    ], [
+      ['pir1.OUT', 'uno.D2'], ['pir1.VCC', 'v1.v'], ['pir1.GND', 'g1.g'],
+      ['k1.IN', 'uno.D7'], ['k1.VCC', 'v2.v'], ['k1.GND', 'g2.g'], ['k1.COM', 'v3.v'],
+      ['k1.NO', 'r1.b'], ['r1.a', 'led1.a'], ['led1.k', 'g3.g'],
+    ], s, h),
+  },
+  {
+    id: 'motor', title: 'DC motor + transistor', blurb: 'PWM on D9 → 1 kΩ → NPN switches a motor from 5 V. Speed ramps up and down.',
+    make: (s, h) => build('DC motor + transistor', [
+      UNO, ['r1', 'resistor', 310, 140, 0, { ohms: 1000 }], ['q1', 'npn', 390, 130], ['m1', 'dcmotor', 370, 20], ['v1', 'vcc', 370, 90, 180],
+    ], [['uno.D9', 'r1.a'], ['r1.b', 'q1.b'], ['q1.e', 'uno.GND3'], ['q1.c', 'm1.n'], ['m1.p', 'v1.v']], s, h),
+  },
+];

@@ -1,0 +1,90 @@
+# CircuitForge
+
+A browser-based circuit + firmware simulator (working name) — a Proteus alternative focused on a fast, searchable,
+manageable UI. Draw a schematic, compile C firmware, and run it on an emulated ATmega328P (Arduino Uno) before touching hardware.
+
+## Run it
+
+```bash
+npm install
+npm run dev          # http://localhost:5173
+```
+
+Compiling code from the **Code** tab needs `avr-gcc` + `avr-libc` on the machine running the dev server
+(`sudo apt install gcc-avr avr-libc`, macOS: `brew tap osx-cross/avr && brew install avr-gcc`). The Arduino core and
+libraries are bundled in `arduino/`, so nothing else is required. The bundled examples are pre-compiled, so the
+simulator works without the toolchain (and in the static hosted build, which cannot compile).
+
+```bash
+npm run typecheck    # tsc
+npm test             # build-pipeline tests + headless simulator tests (real firmware)
+npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
+```
+
+## What's in it
+
+**56 parts in 12 categories** – 51 with simulation models, 5 drawing-only (marked *visual* in the library).
+
+| Category | Parts (simulated unless marked) |
+|---|---|
+| Boards | Arduino Uno, Nano (incl. analog-only A6/A7), Pro Mini 5V · ESP32 DevKit *visual* · Raspberry Pi Pico *visual* |
+| Passive | Resistor, potentiometer, slide pot, diode · capacitor, inductor, crystal *visual* |
+| Semiconductors | NPN, PNP, N-MOSFET (switch models) |
+| Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), buzzer (plays audio, measures frequency) |
+| Displays | LCD 16×2 HD44780 (4/8-bit), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix · OLED SSD1306 *visual* |
+| Input | Push button, slide switch, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
+| Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas |
+| Actuators | Servo (pulse width → angle), DC motor (speed/direction), stepper 28BYJ-48 + ULN2003, relay module |
+| Logic ICs | AND, OR, NOT, NAND, NOR, XOR, 74HC595 shift register |
+| Power | GND, 5 V, 3.3 V, battery (1.5–12 V) |
+| Instruments | Voltmeter (PWM-averaged), logic probe (H/L/Z) |
+
+Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).
+
+**14 examples**, each with real C firmware: Blink, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor.
+
+**Editor:** fuzzy search by function, favorites, recents, Ctrl+K palette, undo/redo, auto-routed wires with manual bends (click empty space while wiring), net highlight, outline, inspector with live pin voltages, light/dark theme.
+
+**Instruments & checks:** logic analyzer, serial monitor, wires coloured by voltage, ERC (shorts, 3.3 V/5 V tied, LED without resistor, motor on a GPIO pin, floating pins).
+
+## Coding
+
+Write normal **Arduino sketches** in the Code tab: `setup()` / `loop()`, `pinMode`, `digitalWrite`, `analogRead`,
+`analogWrite`, `millis`, `pulseIn`, `shiftOut`, `tone`, `attachInterrupt`, `Serial`… on the official Arduino AVR core.
+
+* **Compile & Run** (`Ctrl+S`) builds for the board in your design (Uno / Nano / Pro Mini) and restarts the simulation with it.
+* Errors and warnings appear inline and in a clickable list, on your own line numbers (prototypes are generated like the Arduino IDE).
+* C++ highlighting, Arduino autocomplete (`Ctrl+Space`, also `Serial.` / `lcd.` members), bracket matching, search.
+* Shows flash and RAM use. Plain AVR C (a file with its own `main()`) still works too.
+* Libraries: `LiquidCrystal`, `Servo`, `Stepper`, `DHT`, `Keypad` (API-compatible implementations written for
+  CircuitForge) plus `Wire`, `SPI`, `EEPROM`, `SoftwareSerial` from the Arduino core. Other libraries (NeoPixel, etc.) are not available yet.
+* ESP32 / Pico code cannot run yet; the editor says so when the design only has one of those boards.
+
+## Honest limitations
+
+* **Digital-level solver, not SPICE.** Resistors pass logic levels; voltage dividers, RC timing, capacitors and analog transistor behaviour are not modelled. Planned: ngspice (WASM).
+* **One emulated MCU type** (ATmega328P). ESP32 / Pico are drawing-only; they need rp2040js and a QEMU/Renode backend.
+* **No I²C / SPI bus yet**, so the OLED, I²C LCD backpacks, BMP280 etc. are missing. This is the next big unlock.
+* Buzzer audio is a single voice; WS2812/NeoPixel and IR remote timing are not modelled yet.
+
+## Layout
+
+```
+src/model.ts        types, geometry, wire router
+src/parts.tsx       part library (add a part = add one entry)
+src/netlist.ts      nets + electrical rule check
+src/sim/engine.ts   avr8js + net solver + one behaviour model per part
+src/sim/runtime.ts  run loop + live state
+src/components/     Canvas, PartsPanel, RightPanel, BottomPanel, CommandPalette
+firmware/*.ino      example sketches (compiled to src/examples/*.hex)
+server/arduino.ts   Arduino build pipeline (prototypes, library resolution, cached core)
+arduino/            vendored Arduino AVR core + bundled libraries
+```
+
+## Roadmap (suggested order)
+
+1. I²C + SPI bus → SSD1306 OLED, I²C LCD, BMP280, MPU6050, DS1307 RTC, MAX7219
+2. Raspberry Pi Pico (rp2040js), then ESP32 (QEMU/Renode backend) with a Wi-Fi/MQTT mock
+3. WS2812 NeoPixels, IR receiver + remote, L298N motor driver
+4. ngspice-WASM for analog parts (RC filters, op-amps, real transistor curves)
+5. Import KiCad symbol libraries (thousands of drawing-only parts), export netlist/BOM

@@ -1,0 +1,281 @@
+// Headless checks: run each example's real firmware through the simulator, plus circuit-only part tests.
+import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EXAMPLES } from '../src/examples/projects';
+import { Simulator } from '../src/sim/engine';
+import { PARTS } from '../src/parts';
+import { runErc } from '../src/netlist';
+import type { PartInst, Project } from '../src/model';
+
+let failures = 0, passes = 0;
+const check = (name: string, cond: boolean, info = '') => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${name} ${info}`); cond ? passes++ : failures++; };
+const hexOf = (id: string) => readFileSync(`src/examples/${id}.hex`, 'utf8');
+const load = (id: string) => EXAMPLES.find(e => e.id === id)!.make(readFileSync(`firmware/${id}.ino`, 'utf8'), hexOf(id));
+const sim = (id: string) => { const p = load(id); return { p, s: new Simulator(p, p.firmware.hex) }; };
+const run = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 10) s.advance(10); };
+const live = (s: Simulator, id: string) => s.snapshot().parts[id] ?? {};
+const setProp = (p: Project, s: Simulator, id: string, patch: Record<string, any>) => {
+  const part = p.parts.find(x => x.id === id)!; part.props = { ...part.props, ...patch }; s.update({ ...p });
+};
+
+/** circuit-only project: parts "id:type[:k=v,...]" and wires "a.pin-b.pin" */
+function circuit(parts: string[], wires: string[], hex = ''): Project {
+  const ps: PartInst[] = parts.map((d, i) => {
+    const [id, type, kv] = d.split(':');
+    const props = { ...PARTS[type].defaults, ...Object.fromEntries((kv ?? '').split(',').filter(Boolean).map(x => x.split('='))) };
+    return { id, type, ref: id.toUpperCase(), x: i * 100, y: 0, rot: 0, props };
+  });
+  return { name: 't', parts: ps, wires: wires.map((w, i) => { const [a, b] = w.split('-'); const [pa, na] = a.split('.'), [pb, nb] = b.split('.'); return { id: `w${i}`, a: { part: pa, pin: na }, b: { part: pb, pin: nb } }; }), firmware: { source: '', hex } };
+}
+
+// ================================================================ firmware examples
+{
+  const { s } = sim('blink');
+  const st: number[] = [];
+  for (let i = 0; i < 6; i++) { run(s, 500); st.push((live(s, 'led1').duty ?? 0) > 0.5 ? 1 : 0); }
+  check('blink toggles every 500 ms', new Set(st).size === 2, JSON.stringify(st));
+}
+{
+  const { s } = sim('button');
+  run(s, 50); const off = live(s, 'led1').duty ?? 1;
+  s.setInput('sw1', 'btn', true); run(s, 50); const on = live(s, 'led1').duty ?? 0;
+  s.setInput('sw1', 'btn', false); run(s, 50); const off2 = live(s, 'led1').duty ?? 1;
+  check('button: press lights LED, release turns it off', off < 0.1 && on > 0.9 && off2 < 0.1, `${off} ${on} ${off2}`);
+}
+{
+  const { p, s } = sim('dimmer');
+  run(s, 400); const d1 = live(s, 'led1').duty ?? 0;
+  setProp(p, s, 'pot1', { position: 90 }); run(s, 400); const d2 = live(s, 'led1').duty ?? 0;
+  check('dimmer: serial output', /A0=\d+/.test(s.serial));
+  check('dimmer: brighter at 90% than 35%', d2 > d1 + 0.3, `${d1.toFixed(2)} -> ${d2.toFixed(2)}`);
+}
+{
+  const { s } = sim('traffic');
+  const seen = new Set<string>();
+  for (let i = 0; i < 12; i++) { run(s, 500); const on = ['led1', 'led2', 'led3'].filter(k => (live(s, k).duty ?? 0) > 0.5); if (on.length === 1) seen.add(on[0]); }
+  check('traffic light cycles all 3 LEDs', seen.size === 3, [...seen].join(','));
+}
+{
+  const { s } = sim('lcd');
+  run(s, 1300);
+  const t = live(s, 'lcd1').text ?? [];
+  check('LCD line 1 = "Hello, IoT!"', t[0]?.trimEnd() === 'Hello, IoT!', JSON.stringify(t));
+  check('LCD line 2 shows uptime', /^Uptime: \d+s/.test(t[1] ?? ''), JSON.stringify(t[1]));
+  check('LCD backlight on', !!live(s, 'lcd1').on);
+}
+{
+  const { p, s } = sim('dht');
+  run(s, 400);
+  check('DHT22 reads 24.0 C / 55.0 %', s.serial.includes('Temp: 24.0 C  Humidity: 55.0 %'), JSON.stringify(s.serial.slice(-60)));
+  setProp(p, s, 'dht1', { temp: -5.5, hum: 81 }); run(s, 2200);
+  check('DHT22 reads negative temp after change', s.serial.includes('Temp: -5.5 C  Humidity: 81.0 %'), JSON.stringify(s.serial.slice(-60)));
+}
+{
+  const { p, s } = sim('ultrasonic');
+  run(s, 300);
+  const m1 = /Distance: (\d+) cm/.exec(s.serial);
+  setProp(p, s, 'us1', { distance: 123 }); s.serial = ''; run(s, 600);
+  const all = [...s.serial.matchAll(/Distance: (\d+) cm/g)].map(m => +m[1]);
+  check('HC-SR04 measures 50 cm', !!m1 && Math.abs(+m1[1] - 50) <= 1, m1?.[0]);
+  check('HC-SR04 measures 123 cm after change', all.length > 0 && Math.abs(all[all.length - 1] - 123) <= 1, String(all.slice(-2)));
+}
+{
+  const { s } = sim('servo');
+  const a: number[] = [];
+  for (let i = 0; i < 40; i++) { run(s, 100); a.push(live(s, 'sv1').angle ?? -1); }
+  check('servo sweeps 0..180°', Math.min(...a) < 15 && Math.max(...a) > 165, `${Math.min(...a).toFixed(0)}..${Math.max(...a).toFixed(0)}`);
+}
+{
+  const { s } = sim('shift');
+  const lit: string[] = [];
+  for (let i = 0; i < 14; i++) { run(s, 80); const d = live(s, 'bar1').duties ?? []; lit.push(d.map((v, j) => (v > 0.5 ? j + 1 : 0)).filter(Boolean).join('+')); }
+  check('74HC595 drives one bar segment at a time', lit.every(x => x && !x.includes('+')), lit.join(' '));
+  check('74HC595 scans across segments', new Set(lit).size >= 5, `${new Set(lit).size} distinct`);
+}
+{
+  const { s } = sim('keypad');
+  run(s, 50); s.setInput('kp1', 'k11', true); run(s, 60); s.setInput('kp1', 'k11', false); run(s, 40);
+  s.setInput('kp1', 'k32', true); run(s, 60); s.setInput('kp1', 'k32', false); run(s, 40);
+  check('keypad reports 5 then #', /Key: 5[\s\S]*Key: #/.test(s.serial), JSON.stringify(s.serial));
+}
+{
+  const { s } = sim('counter7');
+  const seg = () => (live(s, 'ds1').duties ?? []).map(v => (v > 0.5 ? 1 : 0)).join('');
+  run(s, 250); const zero = seg(); run(s, 350); seg(); run(s, 300); const one = seg();
+  check('7-seg shows 0 (abcdef)', zero.startsWith('1111110'), zero);
+  check('7-seg shows 1 (bc)', one.startsWith('0110000'), one);
+}
+{
+  const { s } = sim('stepper');
+  run(s, 1000);
+  const a = live(s, 'm1').angle ?? 0;
+  check('stepper turns ≈44° per second', a > 35 && a < 50, `${a.toFixed(1)}°`);
+}
+{
+  const { p, s } = sim('motion');
+  run(s, 100); const before = [live(s, 'k1').on, (live(s, 'led1').duty ?? 0) > 0.5];
+  setProp(p, s, 'pir1', { motion: 'yes' }); run(s, 100);
+  const during = [live(s, 'k1').on, (live(s, 'led1').duty ?? 0) > 0.5];
+  setProp(p, s, 'pir1', { motion: 'no' }); run(s, 3400); live(s, 'led1'); run(s, 100);
+  const after = [live(s, 'k1').on, (live(s, 'led1').duty ?? 0) > 0.5];
+  check('PIR → relay → lamp', JSON.stringify([before, during, after]) === '[[false,false],[true,true],[false,false]]', JSON.stringify([before, during, after]));
+  check('motion example logs over serial', s.serial.includes('Motion! Light ON') && s.serial.includes('Light OFF'));
+}
+{
+  const { s } = sim('motor');
+  const sp: number[] = [];
+  for (let i = 0; i < 25; i++) { run(s, 200); sp.push(live(s, 'm1').spin ?? 0); }
+  check('PWM + NPN ramps motor speed', Math.max(...sp) > 0.8 && Math.min(...sp) < 0.2, `${Math.min(...sp).toFixed(2)}..${Math.max(...sp).toFixed(2)}`);
+}
+
+// ================================================================ circuit-only part tests (no firmware)
+{
+  const results: string[] = [];
+  for (const g of ['and', 'or', 'nand', 'nor', 'xor']) {
+    let row = '';
+    for (const [a, b] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+      const p = circuit([`v:vcc`, `g:gnd`, `x:${g}`, `pr:probe`], [`${a ? 'v.v' : 'g.g'}-x.a`, `${b ? 'v.v' : 'g.g'}-x.b`, 'x.y-pr.in']);
+      const s = new Simulator(p, ''); s.advance(5);
+      row += live(s, 'pr').reading === 'H' ? '1' : '0';
+    }
+    results.push(`${g}=${row}`);
+  }
+  check('logic gate truth tables', results.join(' ') === 'and=0001 or=0111 nand=1110 nor=1000 xor=0110', results.join(' '));
+  const p = circuit(['v:vcc', 'x:not', 'pr:probe'], ['v.v-x.a', 'x.y-pr.in']);
+  const s = new Simulator(p, ''); s.advance(5);
+  check('NOT gate', live(s, 'pr').reading === 'L');
+}
+{
+  // gate feedback chain: NOT -> NOT settles
+  const p = circuit(['g:gnd', 'n1:not', 'n2:not', 'pr:probe'], ['g.g-n1.a', 'n1.y-n2.a', 'n2.y-pr.in']);
+  const s = new Simulator(p, ''); s.advance(5);
+  check('chained gates settle (NOT·NOT = buffer)', live(s, 'pr').reading === 'L');
+}
+{
+  // NPN low-side switch: button -> 1k -> base; 5V -> 220 -> LED -> collector; emitter -> GND
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:button', 'rb:resistor:ohms=1000', 'q:npn', 'r:resistor', 'l:led'],
+    ['v.v-sw.a', 'sw.b-rb.a', 'rb.b-q.b', 'q.e-g.g', 'v.v-r.a', 'r.b-l.a', 'l.k-q.c']);
+  const s = new Simulator(p, '');
+  s.advance(20); const off = live(s, 'l').duty ?? 0;
+  s.setInput('sw', 'btn', true); s.advance(20); s.advance(20); const on = live(s, 'l').duty ?? 0;
+  check('NPN transistor switches an LED', off < 0.1 && on > 0.9, `${off} -> ${on.toFixed(2)}`);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:switch:state=on', 'q:nmos', 'm:dcmotor'], ['v.v-sw.a', 'sw.b-q.g', 'q.s-g.g', 'v.v-m.p', 'm.n-q.d']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('N-MOSFET drives a DC motor', (live(s, 'm').spin ?? 0) > 0.9, String(live(s, 'm').spin));
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:switch:state=on', 'k:relay', 'r:resistor', 'l:led'],
+    ['v.v-k.VCC', 'g.g-k.GND', 'v.v-sw.a', 'sw.b-k.IN', 'v.v-k.COM', 'k.NO-r.a', 'r.b-l.a', 'l.k-g.g']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('relay closes NO and lights a lamp', !!live(s, 'k').on && (live(s, 'l').duty ?? 0) > 0.9);
+}
+{
+  const p = circuit(['b:battery:volts=9', 'g:gnd', 'm:voltmeter'], ['b.n-g.g', 'b.p-m.p', 'g.g-m.n']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('battery + voltmeter reads 9.00 V', live(s, 'm').reading === '9.00 V', live(s, 'm').reading);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'x:ldr:light=60', 'm:voltmeter', 't:lm35:temp=25', 'm2:voltmeter'],
+    ['v.v-x.VCC', 'g.g-x.GND', 'x.AO-m.p', 'g.g-m.n', 'v.v-t.VCC', 'g.g-t.GND', 't.OUT-m2.p', 'g.g-m2.n']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('LDR module AO = 3.00 V at 60 %', live(s, 'm').reading === '3.00 V', live(s, 'm').reading);
+  check('LM35 = 0.25 V at 25 °C', live(s, 'm2').reading === '0.25 V', live(s, 'm2').reading);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'd:diode', 'r:resistor', 'l:led', 'd2:diode', 'r2:resistor', 'l2:led'],
+    ['v.v-d.a', 'd.k-r.a', 'r.b-l.a', 'l.k-g.g', 'v.v-d2.k', 'd2.a-r2.a', 'r2.b-l2.a', 'l2.k-g.g']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('diode conducts forward, blocks reverse', (live(s, 'l').duty ?? 0) > 0.9 && (live(s, 'l2').duty ?? 0) < 0.1);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:resistor', 'x:rgbled'], ['v.v-r.a', 'r.b-x.g', 'x.com-g.g']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('RGB LED: only green lit', JSON.stringify((live(s, 'x').duties ?? []).map(v => Math.round(v))) === '[0,1,0]');
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:resistor', 'x:seg4', 'm:matrix8', 'r2:resistor'], ['v.v-r.a', 'r.b-x.a', 'x.D3-g.g', 'v.v-r2.a', 'r2.b-m.R2', 'm.C5-g.g']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  const d = (live(s, 'x').duties ?? []).map(v => Math.round(v));
+  const md = (live(s, 'm').duties ?? []).map(v => Math.round(v));
+  check('4-digit 7-seg lights only digit 3 segment a', d[16] === 1 && d.reduce((a, b) => a + b, 0) === 1);
+  check('8x8 matrix lights only R2/C5', md[8 + 4] === 1 && md.reduce((a, b) => a + b, 0) === 1);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:resistor', 'k:keypad', 'pr:probe', 'rp:resistor:ohms=10000'], ['k.R2-g.g', 'v.v-rp.a', 'rp.b-k.C3', 'k.C3-pr.in']);
+  const s = new Simulator(p, ''); s.advance(20);
+  const up = live(s, 'pr').reading;
+  s.setInput('k', 'k12', true); s.advance(20); const down = live(s, 'pr').reading;
+  check('keypad key merges row and column', up === 'H' && down === 'L', `${up} -> ${down}`);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'x:not', 'pr:probe'], ['v.v-g.g']);
+  check('ERC flags 5V-to-GND short', runErc(p).some(e => e.severity === 'error' && /short/.test(e.message)));
+  const q = load('blink'); q.wires = q.wires.filter(w => w.id !== 'w1' && w.id !== 'w2'); q.wires.push({ id: 'x', a: { part: 'uno', pin: 'D13' }, b: { part: 'led1', pin: 'a' } });
+  check('ERC flags LED without resistor', runErc(q).some(e => /current-limiting/.test(e.message)));
+  const s = new Simulator(q, q.firmware.hex); run(s, 100);
+  check('runtime burn flag on LED driven with no resistor', s.snapshot().burned.includes('led1'));
+  check('examples have no ERC errors/warnings', EXAMPLES.every(e => { const pr = load(e.id); const bad = runErc(pr).filter(x => x.severity !== 'info'); if (bad.length) console.log('   ', e.id, bad.map(b => b.message)); return !bad.length; }));
+}
+
+// ================================================================ boards & encoder (compiled on the fly)
+function compile(src: string): string | null {
+  try {
+    const d = mkdtempSync(join(tmpdir(), 'cft-'));
+    writeFileSync(join(d, 'm.c'), src);
+    execFileSync('avr-gcc', ['-mmcu=atmega328p', '-DF_CPU=16000000UL', '-Os', '-Iscripts/fixtures', '-o', join(d, 'm.elf'), join(d, 'm.c')]);
+    execFileSync('avr-objcopy', ['-O', 'ihex', '-R', '.eeprom', join(d, 'm.elf'), join(d, 'm.hex')]);
+    return readFileSync(join(d, 'm.hex'), 'utf8');
+  } catch { return null; }
+}
+{
+  const hex = compile(`#include <avr/io.h>
+#include <util/delay.h>
+#include <stdio.h>
+#include "uart.h"
+int main(void){ char b[24]; int16_t pos=0; uint8_t last; uart_init(); PORTD|=(1<<PD2)|(1<<PD3)|(1<<PD4); _delay_ms(5); last=PIND&(1<<PD2);
+ for(;;){ uint8_t clk=PIND&(1<<PD2); if(clk!=last && !clk){ if(PIND&(1<<PD3)) pos++; else pos--; snprintf(b,sizeof b,"pos=%d\\r\\n",pos); uart_puts(b);} last=clk;
+  if(!(PIND&(1<<PD4))){ uart_puts("click\\r\\n"); while(!(PIND&(1<<PD4))); } } }`);
+  if (!hex) check('encoder test firmware compiles (avr-gcc needed)', false);
+  else {
+    for (const board of ['uno', 'nano', 'promini']) {
+      const pw = board === 'promini' ? 'VCC' : '5V';
+      const p = circuit([`u:${board}`, 'e:encoder'], [`u.${pw}-e.VCC`, 'u.GND1-e.GND', 'u.D2-e.CLK', 'u.D3-e.DT', 'u.D4-e.SW'], hex);
+      const s = new Simulator(p, hex); run(s, 20);
+      s.setInput('e', 'cw', true); s.setInput('e', 'cw', false); run(s, 20);
+      s.setInput('e', 'cw', true); s.setInput('e', 'cw', false); run(s, 20);
+      s.setInput('e', 'ccw', true); s.setInput('e', 'ccw', false); run(s, 20);
+      s.setInput('e', 'sw', true); run(s, 20); s.setInput('e', 'sw', false); run(s, 20);
+      check(`encoder on ${board}: cw, cw, ccw, click`, /pos=1[\s\S]*pos=2[\s\S]*pos=1[\s\S]*click/.test(s.serial), JSON.stringify(s.serial));
+    }
+  }
+}
+{
+  // Nano A6/A7 are analog-only inputs: joystick on A6/A7 read via ADC
+  const hex = compile(`#include <avr/io.h>
+#include <util/delay.h>
+#include <stdio.h>
+#include "uart.h"
+static uint16_t rd(uint8_t ch){ ADMUX=(1<<REFS0)|ch; ADCSRA=(1<<ADEN)|(1<<ADSC)|7; while(ADCSRA&(1<<ADSC)); return ADC; }
+int main(void){ char b[32]; uart_init(); for(;;){ snprintf(b,sizeof b,"x=%u y=%u\\r\\n",rd(6),rd(7)); uart_puts(b); _delay_ms(50);} }`);
+  if (hex) {
+    const p = circuit(['u:nano', 'j:joystick:x=25,y=100'], ['u.5V-j.VCC', 'u.GND1-j.GND', 'u.A6-j.VRX', 'u.A7-j.VRY'], hex);
+    const s = new Simulator(p, hex); run(s, 120);
+    const m = /x=(\d+) y=(\d+)/.exec(s.serial);
+    check('Nano A6/A7 read a joystick (25%, 100%)', !!m && Math.abs(+m[1] - 256) < 6 && +m[2] > 1015, m?.[0]);
+  }
+}
+{
+  const p = circuit(['u:uno', 'bz:buzzer'], ['u.D8-bz.p', 'u.GND1-bz.n'], compile(`#include <avr/io.h>
+#include <util/delay.h>
+int main(void){ DDRB|=1; for(;;){ PORTB^=1; _delay_us(500);} }`) ?? '');
+  const s = new Simulator(p, p.firmware.hex); run(s, 100); run(s, 50);
+  const f = live(s, 'bz').freq ?? 0;
+  check('buzzer measures a 1 kHz tone', Math.abs(f - 1000) < 60, `${f.toFixed(0)} Hz`);
+}
+
+console.log(`\n${passes} passed, ${failures} failed`);
+process.exit(failures ? 1 : 0);
