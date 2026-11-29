@@ -35,6 +35,12 @@ export interface ExampleInfo { id: string; title: string; blurb: string; make: (
 const UNO: PSpec = ['uno', 'uno', 100, 200];
 // Uno header geometry (with the board at 100,200): Dn at x = 120 + 20n, y = 200; GND at (420,200).
 
+/** standard I2C wiring under the Uno: GND/5V/SDA/SCL in four bus channels */
+const i2cWires = (dev: string, opts: { gnd?: string; vcc?: string } = {}): Pair[] => [
+  [`${dev}.GND`, `uno.${opts.gnd ?? 'GND1'}`, 390], [`${dev}.VCC`, `uno.${opts.vcc ?? '5V'}`, 400],
+  [`${dev}.SDA`, 'uno.A4', 410], [`${dev}.SCL`, 'uno.A5', 420],
+];
+
 export const EXAMPLES: ExampleInfo[] = [
   {
     id: 'blink', title: 'Blink', blurb: 'The classic: D13 → 220 Ω → LED.',
@@ -137,5 +143,26 @@ export const EXAMPLES: ExampleInfo[] = [
     make: (s, h) => build('DC motor + transistor', [
       UNO, ['r1', 'resistor', 310, 140, 0, { ohms: 1000 }], ['q1', 'npn', 390, 130], ['m1', 'dcmotor', 370, 20], ['v1', 'vcc', 370, 90, 180],
     ], [['uno.D9', 'r1.a'], ['r1.b', 'q1.b'], ['q1.e', 'uno.GND3'], ['q1.c', 'm1.n'], ['m1.p', 'v1.v']], s, h),
+  },
+  {
+    id: 'oled', title: 'OLED display (I²C)', blurb: 'SSD1306 128×64 with Adafruit_SSD1306: text, shapes and a bouncing ball.',
+    make: (s, h) => build('OLED display (I²C)', [UNO, ['oled1', 'oled', 150, 460]], i2cWires('oled1'), s, h),
+  },
+  {
+    id: 'lcdi2c', title: 'LCD 16×2 I²C', blurb: 'LiquidCrystal_I2C – a 16×2 LCD with just four wires.',
+    make: (s, h) => build('LCD 16×2 I²C', [UNO, ['lcd1', 'lcd1602i2c', 100, 460]], i2cWires('lcd1'), s, h),
+  },
+  {
+    id: 'bmp280', title: 'BMP280 barometer (I²C)', blurb: 'Temperature, pressure and altitude from a BMP280. Change the values live.',
+    make: (s, h) => build('BMP280 barometer (I²C)', [UNO, ['bmp1', 'bmp280', 150, 460]], i2cWires('bmp1'), s, h),
+  },
+  {
+    id: 'mpu6050', title: 'MPU-6050 tilt (I²C)', blurb: 'Accelerometer pitch/roll and gyro from an MPU-6050. Tilt it with the sliders.',
+    make: (s, h) => build('MPU-6050 tilt (I²C)', [UNO, ['imu1', 'mpu6050', 150, 460]], i2cWires('imu1'), s, h),
+  },
+  {
+    id: 'i2cscan', title: 'I²C scanner', blurb: 'Three devices on one bus; the classic scanner sketch finds their addresses.',
+    make: (s, h) => build('I²C scanner', [UNO, ['oled1', 'oled', 40, 460], ['bmp1', 'bmp280', 200, 460], ['imu1', 'mpu6050', 300, 460]],
+      [...i2cWires('oled1'), ...i2cWires('bmp1'), ...i2cWires('imu1')], s, h),
   },
 ];

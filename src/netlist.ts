@@ -66,6 +66,14 @@ export function runErc(project: Project): Problem[] {
       const drivenA = members.get(a)!.some(m => isSupply(m) || isMcuIo(m));
       if (drivenA && members.get(k)!.some(isGnd)) out.push({ id: `led-${p.id}`, severity: 'warning', message: `${p.ref} has no current-limiting resistor in series – it would burn out.`, partId: p.id });
     }
+    if (def.i2c) {
+      const mcu = project.parts.find(q => PARTS[q.type]?.board?.mcu);
+      if (mcu) {
+        const onNet = (pin: string, target: string) => members.get(netOf.get(`${p.id}.${pin}`)!)!.includes(`${mcu.id}.${target}`);
+        const bad = [!onNet('SDA', 'A4') && 'SDA → A4', !onNet('SCL', 'A5') && 'SCL → A5'].filter(Boolean);
+        if (bad.length) out.push({ id: `i2c-${p.id}`, severity: 'warning', message: `${p.ref} is an I²C device: connect ${bad.join(' and ')} on ${mcu.ref}.`, partId: p.id });
+      }
+    }
     if (p.type === 'dcmotor') {
       const pm = members.get(netOf.get(`${p.id}.p`)!)!;
       if (pm.some(isMcuIo)) out.push({ id: `motor-${p.id}`, severity: 'warning', message: `${p.ref} is driven straight from a GPIO pin – real pins can't supply a motor. Use a transistor or driver.`, partId: p.id });

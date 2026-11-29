@@ -287,6 +287,47 @@ function drawLcd(c: DrawCtx): ReactNode {
   );
 }
 
+// ---------------------------------------------------------------- OLED framebuffer -> image
+const fbCache = new WeakMap<Uint8Array, { key: string; url: string }>();
+function oledUrl(fb: Uint8Array, ver: number, inv: boolean, flip: number): string | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${ver}:${inv}:${flip}`;
+  const hit = fbCache.get(fb);
+  if (hit?.key === key) return hit.url;
+  const cv = document.createElement('canvas');
+  cv.width = 128; cv.height = 64;
+  const ctx = cv.getContext('2d')!;
+  const img = ctx.createImageData(128, 64);
+  for (let page = 0; page < 8; page++) for (let col = 0; col < 128; col++) {
+    const byte = fb[page * 128 + col];
+    for (let bit = 0; bit < 8; bit++) {
+      let on = (byte >> bit) & 1;
+      if (inv) on ^= 1;
+      const x = flip & 1 ? 127 - col : col, y = flip & 2 ? 63 - (page * 8 + bit) : page * 8 + bit;
+      const o = (y * 128 + x) * 4;
+      img.data[o] = on ? 150 : 2; img.data[o + 1] = on ? 220 : 6; img.data[o + 2] = on ? 255 : 12; img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const url = cv.toDataURL();
+  fbCache.set(fb, { key, url });
+  return url;
+}
+function drawOled(c: DrawCtx): ReactNode {
+  const sx = 8, sy = 18, sw = c.w - 16, sh = sw / 2;
+  const url = c.live.fb && c.live.on ? oledUrl(c.live.fb, c.live.fbVer ?? 0, !!c.live.inv, c.live.flip ?? 0) : null;
+  return (
+    <g>
+      <rect width={c.w} height={c.h} rx={4} fill="#1d3a6b" stroke="rgba(0,0,0,.5)" strokeWidth={1.5} />
+      <rect x={sx - 2} y={sy - 2} width={sw + 4} height={sh + 4} rx={2} fill="#111" />
+      <rect x={sx} y={sy} width={sw} height={sh} fill="#02060c" />
+      {url && <image href={url} x={sx} y={sy} width={sw} height={sh} style={{ imageRendering: 'pixelated' }} transform={up(c, sx + sw / 2, sy + sh / 2 + 3)} />}
+      {!url && <text x={sx + sw / 2} y={sy + sh / 2 + 3} textAnchor="middle" fontSize={7} fill="#2c3e57" fontFamily={MONO} transform={up(c, sx + sw / 2, sy + sh / 2 + 3)}>128×64 · off</text>}
+      {pinLabels(c)}
+    </g>
+  );
+}
+
 // ---------------------------------------------------------------- inputs
 function drawButton({ live, w, h }: DrawCtx): ReactNode {
   return (
@@ -701,11 +742,18 @@ export const PART_LIST: PartDef[] = [
     props: [], defaults: {}, draw: drawMatrix,
   },
   {
-    type: 'oled', name: 'OLED 128×64 (SSD1306)', prefix: 'DS', category: DISP, sim: false,
-    tags: ['display', 'screen', 'ssd1306', 'i2c', 'graphics'],
-    description: 'Drawing only – needs the I²C bus model (planned next).',
-    w: 80, h: 80, pins: row(['GND', 'VCC', 'SCL', 'SDA'], 80), props: [], defaults: {},
-    draw: module('OLED', '#1b1f2a', '128×64 I²C', c => <rect x={8} y={8} width={c.w - 16} height={34} fill="#05070c" stroke="#333" />),
+    type: 'oled', name: 'OLED 128×64 (SSD1306)', prefix: 'DS', category: DISP, sim: true, i2c: true,
+    tags: ['display', 'screen', 'ssd1306', 'i2c', 'graphics', 'adafruit_ssd1306', '0.96'],
+    description: 'Real SSD1306 command set over I²C. Wire SDA → A4, SCL → A5. Use Adafruit_SSD1306 + Adafruit_GFX.',
+    w: 120, h: 80, pins: row(['GND', 'VCC', 'SCL', 'SDA'], 0, 30),
+    props: [{ key: 'address', label: 'I²C address', type: 'select', options: ['0x3C', '0x3D'] }], defaults: { address: '0x3C' }, draw: drawOled,
+  },
+  {
+    type: 'lcd1602i2c', name: 'LCD 16×2 I²C', prefix: 'LCD', category: DISP, sim: true, i2c: true,
+    tags: ['lcd', 'i2c', 'pcf8574', 'liquidcrystal_i2c', 'character display', '1602', 'backpack'],
+    description: 'HD44780 LCD with a PCF8574 I²C backpack – only 4 wires. Use LiquidCrystal_I2C.',
+    w: 320, h: 120, pins: row(['GND', 'VCC', 'SDA', 'SCL'], 0),
+    props: [{ key: 'address', label: 'I²C address', type: 'select', options: ['0x27', '0x3F'] }], defaults: { address: '0x27' }, draw: drawLcd,
   },
 
   // ------------------------------------------------ input
@@ -832,6 +880,28 @@ export const PART_LIST: PartDef[] = [
     w: 80, h: 80, pins: row(['VCC', 'GND', 'DO', 'AO'], 80), optional: ['DO', 'AO'],
     props: [pct('gas', 'Gas level'), pct('threshold', 'DO threshold')], defaults: { gas: 10, threshold: 50 }, label: pctLabel('gas'),
     draw: module('MQ-2', '#2c3e50', undefined, c => <g><circle cx={40} cy={24} r={18} fill="#b0b5bd" stroke="#555" /><circle cx={40} cy={24} r={12} fill="none" stroke="#777" strokeDasharray="2 2" /></g>),
+  },
+
+  {
+    type: 'bmp280', name: 'BMP280 Pressure & Temp', prefix: 'S', category: SENS, sim: true, i2c: true,
+    tags: ['pressure', 'barometer', 'altitude', 'temperature', 'weather', 'i2c', 'bme280', 'bosch'],
+    description: 'Bosch BMP280 over I²C with real calibration data. Use Adafruit_BMP280.',
+    w: 80, h: 60, pins: row(['VCC', 'GND', 'SCL', 'SDA'], 0),
+    props: [range('temp', 'Temperature', -40, 85, ' °C', 0.1), range('pressure', 'Pressure', 300, 1100, ' hPa', 0.25),
+      { key: 'address', label: 'I²C address', type: 'select', options: ['0x76', '0x77'] }],
+    defaults: { temp: 22.5, pressure: 1013.25, address: '0x76' },
+    draw: module('BMP280', '#5b2c83', undefined, c => <rect x={c.w / 2 - 7} y={c.h - 22} width={14} height={10} rx={1} fill="#c9ced6" />),
+  },
+  {
+    type: 'mpu6050', name: 'MPU-6050 Accel & Gyro', prefix: 'S', category: SENS, sim: true, i2c: true,
+    tags: ['accelerometer', 'gyroscope', 'imu', 'tilt', 'motion', 'gy-521', 'i2c', 'orientation'],
+    description: '6-axis IMU over I²C. Set acceleration (g) and rotation (°/s) live. Use the MPU6050 library or Wire.',
+    w: 100, h: 60, pins: row(['VCC', 'GND', 'SCL', 'SDA', 'INT'], 0), optional: ['INT'],
+    props: [range('ax', 'Accel X', -2, 2, ' g', 0.01), range('ay', 'Accel Y', -2, 2, ' g', 0.01), range('az', 'Accel Z', -2, 2, ' g', 0.01),
+      range('gx', 'Gyro X', -250, 250, ' °/s'), range('gy', 'Gyro Y', -250, 250, ' °/s'), range('gz', 'Gyro Z', -250, 250, ' °/s'),
+      range('temp', 'Temperature', -40, 85, ' °C', 0.5), { key: 'address', label: 'I²C address', type: 'select', options: ['0x68', '0x69'] }],
+    defaults: { ax: 0, ay: 0, az: 1, gx: 0, gy: 0, gz: 0, temp: 25, address: '0x68' },
+    draw: module('MPU-6050', '#1565c0', 'GY-521', c => <rect x={c.w / 2 - 9} y={c.h - 24} width={18} height={12} rx={1} fill="#111" />),
   },
 
   // ------------------------------------------------ actuators

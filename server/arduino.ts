@@ -148,7 +148,10 @@ const coreIncs = (board: string) => [join(ROOT, 'core'), join(ROOT, 'variants', 
 
 /** Build (or reuse) an archive of compiled sources; cached by content hash. */
 async function archive(key: string, files: string[], board: string, incs: string[]): Promise<string> {
-  const h = createHash('sha1').update(key + board + incs.join() + files.map(f => `${f}:${statSync(f).mtimeMs}`).join()).digest('hex').slice(0, 16);
+  // key on every source AND header the archive can see, so editing a .h also rebuilds it
+  const headers = incs.filter(existsSync).flatMap(d => readdirSync(d).filter(f => /\.(h|hpp)$/.test(f)).map(f => join(d, f)));
+  const stamp = (f: string) => { const st = statSync(f); return `${f}:${st.mtimeMs}:${st.size}`; };
+  const h = createHash('sha1').update(key + board + incs.join() + files.map(stamp).join() + headers.map(stamp).join()).digest('hex').slice(0, 16);
   const dir = join(CACHE, h), a = join(dir, 'lib.a');
   if (existsSync(a)) return a;
   await mkdir(dir, { recursive: true });

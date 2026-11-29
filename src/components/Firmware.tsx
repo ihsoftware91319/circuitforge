@@ -7,7 +7,7 @@ import { CodeEditor, type EditorApi } from './CodeEditor';
 import { NEW_SKETCH } from '../arduinoApi';
 import { downloadSketch } from './Projects';
 
-const LIBS = ['LiquidCrystal', 'Servo', 'DHT', 'Stepper', 'Keypad', 'Wire', 'SPI', 'EEPROM', 'SoftwareSerial'];
+const LIBS = ['Adafruit_SSD1306', 'LiquidCrystal_I2C', 'Adafruit_BMP280', 'MPU6050', 'LiquidCrystal', 'Servo', 'DHT', 'Stepper', 'Keypad', 'Wire', 'SPI', 'EEPROM', 'SoftwareSerial'];
 const FLASH = 32256, RAM = 2048;
 
 export function FirmwarePanel() {

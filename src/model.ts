@@ -38,6 +38,10 @@ export interface PartLive {
   spin?: number;          // DC motor speed -1..1
   text?: string[];        // character displays
   reading?: string;       // instruments
+  fb?: Uint8Array;        // 128x64 OLED framebuffer (SSD1306 page layout)
+  fbVer?: number;
+  inv?: boolean;
+  flip?: number;          // bit0 mirror X, bit1 mirror Y (display orientation)
 }
 
 export interface DrawCtx {
@@ -79,6 +83,8 @@ export interface PartDef {
   /** power symbols etc.: don't print the reference designator */
   hideRef?: boolean;
   board?: BoardInfo;
+  /** I2C part: SDA must reach the MCU's A4 and SCL its A5 */
+  i2c?: boolean;
   input?: (pt: Pt, props: Record<string, any>) => InputHit;
   draw: (c: DrawCtx) => ReactNode;
 }

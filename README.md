@@ -23,7 +23,7 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 ## What's in it
 
-**56 parts in 12 categories** – 51 with simulation models, 5 drawing-only (marked *visual* in the library).
+**59 parts in 12 categories** – 54 with simulation models, 5 drawing-only (marked *visual* in the library).
 
 | Category | Parts (simulated unless marked) |
 |---|---|
@@ -31,9 +31,9 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 | Passive | Resistor, potentiometer, slide pot, diode · capacitor, inductor, crystal *visual* |
 | Semiconductors | NPN, PNP, N-MOSFET (switch models) |
 | Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), buzzer (plays audio, measures frequency) |
-| Displays | LCD 16×2 HD44780 (4/8-bit), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix · OLED SSD1306 *visual* |
+| Displays | OLED 128×64 SSD1306 (I²C), LCD 16×2 HD44780 (parallel 4/8-bit and I²C backpack), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix |
 | Input | Push button, slide switch, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
-| Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas |
+| Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), BMP280 and MPU-6050 (I²C, real registers), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas |
 | Actuators | Servo (pulse width → angle), DC motor (speed/direction), stepper 28BYJ-48 + ULN2003, relay module |
 | Logic ICs | AND, OR, NOT, NAND, NOR, XOR, 74HC595 shift register |
 | Power | GND, 5 V, 3.3 V, battery (1.5–12 V) |
@@ -41,7 +41,7 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).
 
-**14 examples**, each with real C firmware: Blink, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor.
+**19 examples**, each a real Arduino sketch: Blink, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner.
 
 **Editor:** fuzzy search by function, favorites, recents, Ctrl+K palette, undo/redo, auto-routed wires with manual bends (click empty space while wiring), net highlight, outline, inspector with live pin voltages, light/dark theme.
 
@@ -63,15 +63,16 @@ Write normal **Arduino sketches** in the Code tab: `setup()` / `loop()`, `pinMod
 * Errors and warnings appear inline and in a clickable list, on your own line numbers (prototypes are generated like the Arduino IDE).
 * C++ highlighting, Arduino autocomplete (`Ctrl+Space`, also `Serial.` / `lcd.` members), bracket matching, search.
 * Shows flash and RAM use. Plain AVR C (a file with its own `main()`) still works too.
-* Libraries: `LiquidCrystal`, `Servo`, `Stepper`, `DHT`, `Keypad` (API-compatible implementations written for
-  CircuitForge) plus `Wire`, `SPI`, `EEPROM`, `SoftwareSerial` from the Arduino core. Other libraries (NeoPixel, etc.) are not available yet.
+* Libraries: `Adafruit_SSD1306` + `Adafruit_GFX`, `LiquidCrystal_I2C`, `Adafruit_BMP280`, `MPU6050`, `LiquidCrystal`, `Servo`, `Stepper`, `DHT`, `Keypad`
+  (API-compatible implementations written for CircuitForge) plus `Wire`, `SPI`, `EEPROM`, `SoftwareSerial` from the Arduino core.
+  Other libraries (NeoPixel, etc.) are not available yet.
 * ESP32 / Pico code cannot run yet; the editor says so when the design only has one of those boards.
 
 ## Honest limitations
 
 * **Digital-level solver, not SPICE.** Resistors pass logic levels; voltage dividers, RC timing, capacitors and analog transistor behaviour are not modelled. Planned: ngspice (WASM).
 * **One emulated MCU type** (ATmega328P). ESP32 / Pico are drawing-only; they need rp2040js and a QEMU/Renode backend.
-* **No I²C / SPI bus yet**, so the OLED, I²C LCD backpacks, BMP280 etc. are missing. This is the next big unlock.
+* **I²C is modelled at the transaction level** (no bit timing, no pull-up requirement); SPI devices are not modelled yet.
 * Buzzer audio is a single voice; WS2812/NeoPixel and IR remote timing are not modelled yet.
 
 ## Layout
@@ -90,7 +91,7 @@ arduino/            vendored Arduino AVR core + bundled libraries
 
 ## Roadmap (suggested order)
 
-1. I²C + SPI bus → SSD1306 OLED, I²C LCD, BMP280, MPU6050, DS1307 RTC, MAX7219
+1. More I²C/SPI parts: DS1307/DS3231 RTC, BME280, ADS1115, MAX7219, SPI TFT, SD card
 2. Raspberry Pi Pico (rp2040js), then ESP32 (QEMU/Renode backend) with a Wi-Fi/MQTT mock
 3. WS2812 NeoPixels, IR receiver + remote, L298N motor driver
 4. ngspice-WASM for analog parts (RC filters, op-amps, real transistor curves)

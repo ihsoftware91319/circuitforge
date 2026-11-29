@@ -1,7 +1,7 @@
 import {
   CPU, avrInstruction, AVRTimer, timer0Config, timer1Config, timer2Config,
   AVRIOPort, portBConfig, portCConfig, portDConfig, AVRUSART, usart0Config,
-  AVRADC, adcConfig, PinState,
+  AVRADC, adcConfig, PinState, AVRTWI, twiConfig, type TWIEventHandler,
 } from 'avr8js';
 import { PARTS } from '../parts';
 import type { PartInst, PartLive, Project } from '../model';
@@ -79,6 +79,17 @@ interface Inst {
   commit?(s: Ctx): boolean;          // sequential logic after convergence; true if outputs changed
   live?(cycles: number): PartLive;
   onInput?(sub: string, down: boolean): void;
+  i2c?: I2CDevice;
+}
+
+/** An I2C target on the bus; ok() = wired to the MCU's SDA/SCL and powered. */
+interface I2CDevice {
+  addr(): number;
+  ok(): boolean;
+  start(read: boolean): void;
+  write(v: number): boolean;
+  read(): number;
+  stop(): void;
 }
 
 interface B {
@@ -110,6 +121,38 @@ const SWITCH = (b: B, a: string, c: string, closed: () => boolean): Inst => ({
   id: b.part.id, type: b.part.type, state: {},
   merge(s) { if (closed()) s.union(b.pin(a), b.pin(c)); },
 });
+
+
+/** HD44780 character-LCD controller (DDRAM, 4/8-bit interface, entry mode, display control). */
+class HD44780 {
+  ddram = new Array(128).fill(32);
+  addr = 0; mode8 = true; half = -1; display = true; cgram = false; inc = true;
+  /** called on each falling edge of E with the data lines (hi nibble D7..D4, lo nibble D3..D0) */
+  edge(rs: number, hiN: number, loN: number) {
+    if (this.mode8) this.exec(rs, (hiN << 4) | loN);
+    else if (this.half < 0) this.half = hiN;
+    else { const v = (this.half << 4) | hiN; this.half = -1; this.exec(rs, v); }
+  }
+  private exec(rs: number, v: number) {
+    if (rs) {
+      if (!this.cgram) { this.ddram[this.addr & 0x7f] = v; this.addr = (this.addr + (this.inc ? 1 : 127)) & 0x7f; }
+      return;
+    }
+    if (v & 0x80) { this.addr = v & 0x7f; this.cgram = false; }
+    else if (v & 0x40) this.cgram = true;
+    else if (v & 0x20) { this.mode8 = !!(v & 0x10); this.half = -1; }
+    else if (v & 0x10) { /* cursor/display shift: not modelled */ }
+    else if (v & 0x08) this.display = !!(v & 0x04);
+    else if (v & 0x04) this.inc = !!(v & 0x02);
+    else if (v & 0x02) this.addr = 0;
+    else if (v & 0x01) { this.ddram.fill(32); this.addr = 0; this.inc = true; }
+  }
+  lines(on: boolean): string[] {
+    const ch = (c: number) => (c >= 32 && c < 127 ? String.fromCharCode(c) : c < 8 ? '▮' : ' ');
+    const line = (o: number) => this.ddram.slice(o, o + 16).map(ch).join('');
+    return on && this.display ? [line(0), line(0x40)] : ['', ''];
+  }
+}
 
 const SEG_ORDER = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'dp'];
 const HALF_STEP = [0b1000, 0b1100, 0b0100, 0b0110, 0b0010, 0b0011, 0b0001, 0b1001];
@@ -193,22 +236,8 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
 
   // ---------------------------------------------------------- displays
   lcd1602: b => {
-    const st = b.old ?? { ddram: new Array(128).fill(32), addr: 0, mode8: true, half: -1, display: true, cgram: false, inc: true, prevE: 0, powered: false, back: false };
+    const st = b.old?.hd ? b.old : { hd: new HD44780(), prevE: 0, powered: false, back: false };
     const pin = b.pin;
-    const exec = (rs: number, v: number) => {
-      if (rs) {
-        if (!st.cgram) { st.ddram[st.addr & 0x7f] = v; st.addr = (st.addr + (st.inc ? 1 : 127)) & 0x7f; }
-        return;
-      }
-      if (v & 0x80) { st.addr = v & 0x7f; st.cgram = false; }
-      else if (v & 0x40) st.cgram = true;
-      else if (v & 0x20) { st.mode8 = !!(v & 0x10); st.half = -1; }
-      else if (v & 0x10) { /* cursor/display shift – not modelled */ }
-      else if (v & 0x08) st.display = !!(v & 0x04);
-      else if (v & 0x04) st.inc = !!(v & 0x02);
-      else if (v & 0x02) st.addr = 0;
-      else if (v & 0x01) { st.ddram.fill(32); st.addr = 0; st.inc = true; }
-    };
     return {
       id: b.part.id, type: 'lcd1602', state: st,
       commit(s) {
@@ -217,20 +246,139 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
         st.back = s.p(pin('A')) > 0 && s.p(pin('K')) > 0 && s.v(pin('A')) - s.v(pin('K')) >= 2;
         const e = s.hi(pin('E'));
         if (pw && st.prevE && !e) {
-          const rs = s.hi(pin('RS'));
           const hiN = (s.hi(pin('D7')) << 3) | (s.hi(pin('D6')) << 2) | (s.hi(pin('D5')) << 1) | s.hi(pin('D4'));
-          if (st.mode8) exec(rs, (hiN << 4) | (s.hi(pin('D3')) << 3) | (s.hi(pin('D2')) << 2) | (s.hi(pin('D1')) << 1) | s.hi(pin('D0')));
-          else if (st.half < 0) st.half = hiN;
-          else { const v = (st.half << 4) | hiN; st.half = -1; exec(rs, v); }
+          const loN = (s.hi(pin('D3')) << 3) | (s.hi(pin('D2')) << 2) | (s.hi(pin('D1')) << 1) | s.hi(pin('D0'));
+          st.hd.edge(s.hi(pin('RS')), hiN, loN);
         }
         st.prevE = e;
         return false;
       },
+      live() { return { text: st.hd.lines(st.powered), on: st.powered && st.back }; },
+    };
+  },
+
+  // ---------------------------------------------------------- I2C devices
+  lcd1602i2c: b => {
+    // PCF8574 backpack: P0 RS, P1 RW, P2 EN, P3 backlight, P4..P7 = D4..D7
+    const st = b.old?.hd ? b.old : { hd: new HD44780(), out: 0, prevE: 0 };
+    return {
+      id: b.part.id, type: 'lcd1602i2c', state: st,
+      i2c: i2cTarget(b, () => parseInt(b.props.address) || 0x27, {
+        write(v) { const e = (v >> 2) & 1; if (st.prevE && !e) st.hd.edge(v & 1, v >> 4, 0); st.prevE = e; st.out = v; return true; },
+        read() { return st.out; },
+      }),
+      live() { const on = b.sim.devicePowered(b.pin('VCC'), b.pin('GND')); return { text: st.hd.lines(on), on: on && !!(st.out & 0x08) }; },
+    };
+  },
+  oled: b => {
+    const ARGS: Record<number, number> = { 0x20: 1, 0x21: 2, 0x22: 2, 0x81: 1, 0x8d: 1, 0xa8: 1, 0xd3: 1, 0xd5: 1, 0xd9: 1, 0xda: 1, 0xdb: 1, 0x26: 6, 0x27: 6, 0x29: 5, 0x2a: 5, 0xa3: 2 };
+    const st = b.old?.ram ? b.old : { ram: new Uint8Array(1024), mode: 2, col: 0, page: 0, c0: 0, c1: 127, p0: 0, p1: 7, on: false, inv: false, remap: false, comRev: false, ver: 0, ctrl: true, data: false, single: false, op: -1, args: [] as number[] };
+    const command = (v: number) => {
+      if (st.op >= 0) {
+        st.args.push(v);
+        if (st.args.length < ARGS[st.op]) return;
+        const [x, y] = st.args, op = st.op;
+        st.op = -1; st.args = [];
+        if (op === 0x20) st.mode = x & 3;
+        else if (op === 0x21) { st.c0 = x & 127; st.c1 = y & 127; st.col = st.c0; }
+        else if (op === 0x22) { st.p0 = x & 7; st.p1 = y & 7; st.page = st.p0; }
+        return;
+      }
+      if (ARGS[v]) { st.op = v; st.args = []; return; }
+      if (v === 0xae || v === 0xaf) st.on = v === 0xaf;
+      else if (v === 0xa6 || v === 0xa7) st.inv = v === 0xa7;
+      else if (v === 0xa0 || v === 0xa1) st.remap = v === 0xa1;
+      else if (v === 0xc0 || v === 0xc8) st.comRev = v === 0xc8;
+      else if (v >= 0xb0 && v <= 0xb7) st.page = v & 7;
+      else if (v <= 0x0f) st.col = (st.col & 0xf0) | v;
+      else if (v >= 0x10 && v <= 0x1f) st.col = ((st.col & 0x0f) | ((v & 0x0f) << 4)) & 127;
+      st.ver++;
+    };
+    const data = (v: number) => {
+      st.ram[st.page * 128 + st.col] = v; st.ver++;
+      if (st.mode === 0) { if (++st.col > st.c1) { st.col = st.c0; if (++st.page > st.p1) st.page = st.p0; } }
+      else if (st.mode === 1) { if (++st.page > st.p1) { st.page = st.p0; if (++st.col > st.c1) st.col = st.c0; } }
+      else st.col = (st.col + 1) & 127;
+    };
+    return {
+      id: b.part.id, type: 'oled', state: st,
+      i2c: i2cTarget(b, () => parseInt(b.props.address) || 0x3c, {
+        start() { st.ctrl = true; },
+        write(v) {
+          if (st.ctrl) { st.data = !!(v & 0x40); st.single = !!(v & 0x80); st.ctrl = false; return true; }
+          if (st.data) data(v); else command(v);
+          if (st.single) st.ctrl = true;
+          return true;
+        },
+        read() { return st.on ? 0x00 : 0x40; },
+      }),
       live() {
-        const ch = (c: number) => (c >= 32 && c < 127 ? String.fromCharCode(c) : c === 0 ? ' ' : '▮');
-        const line = (o: number) => st.ddram.slice(o, o + 16).map(ch).join('');
-        return { text: st.powered && st.display ? [line(0), line(0x40)] : ['', ''], on: st.powered && st.back };
+        const on = st.on && b.sim.devicePowered(b.pin('VCC'), b.pin('GND'));
+        return { fb: st.ram, fbVer: st.ver, on, inv: st.inv, flip: (st.remap ? 0 : 1) | (st.comRev ? 0 : 2) };
       },
+    };
+  },
+  bmp280: b => {
+    const C = { T1: 27504, T2: 26435, T3: -1000, P1: 36477, P2: -10685, P3: 3024, P4: 2855, P5: 140, P6: -7, P7: 15500, P8: -14600, P9: 6000 };
+    const st = b.old?.regs ? b.old : { regs: new Uint8Array(256), ptr: 0, expectReg: true };
+    const r = st.regs;
+    r[0xd0] = 0x58;
+    const cal = [C.T1, C.T2, C.T3, C.P1, C.P2, C.P3, C.P4, C.P5, C.P6, C.P7, C.P8, C.P9];
+    cal.forEach((v, i) => { const u = v & 0xffff; r[0x88 + i * 2] = u & 255; r[0x89 + i * 2] = u >> 8; });
+    const tOf = (adc: number) => {
+      const v1 = (adc / 16384 - C.T1 / 1024) * C.T2, v2 = (adc / 131072 - C.T1 / 8192) ** 2 * C.T3;
+      return { t: (v1 + v2) / 5120, fine: v1 + v2 };
+    };
+    const pOf = (adc: number, fine: number) => {
+      let v1 = fine / 2 - 64000, v2 = (v1 * v1 * C.P6) / 32768;
+      v2 += v1 * C.P5 * 2; v2 = v2 / 4 + C.P4 * 65536;
+      v1 = ((C.P3 * v1 * v1) / 524288 + C.P2 * v1) / 524288; v1 = (1 + v1 / 32768) * C.P1;
+      let p = 1048576 - adc; p = ((p - v2 / 4096) * 6250) / v1;
+      v1 = (C.P9 * p * p) / 2147483648; v2 = (p * C.P8) / 32768;
+      return p + (v1 + v2 + C.P7) / 16;
+    };
+    const search = (f: (x: number) => number, target: number, increasing: boolean) => {
+      let lo = 0, hi = (1 << 20) - 1;
+      for (let i = 0; i < 24; i++) { const m = (lo + hi) >> 1; if ((f(m) < target) === increasing) lo = m; else hi = m; }
+      return lo;
+    };
+    const sample = () => {
+      const adcT = search(a => tOf(a).t, Math.max(-40, Math.min(85, +b.props.temp)), true);
+      const fine = tOf(adcT).fine;
+      const adcP = search(a => pOf(a, fine), Math.max(300, Math.min(1100, +b.props.pressure)) * 100, false);
+      const put = (at: number, v: number) => { r[at] = (v >> 12) & 255; r[at + 1] = (v >> 4) & 255; r[at + 2] = (v & 15) << 4; };
+      put(0xf7, adcP); put(0xfa, adcT);
+    };
+    return {
+      id: b.part.id, type: 'bmp280', state: st,
+      i2c: i2cTarget(b, () => parseInt(b.props.address) || 0x76, {
+        start(read) { if (!read) st.expectReg = true; else if (st.ptr >= 0xf7 && st.ptr <= 0xfc) sample(); },
+        write(v) { if (st.expectReg) { st.ptr = v; st.expectReg = false; } else { if (st.ptr !== 0xd0 && st.ptr < 0xf7) r[st.ptr] = v; st.ptr = (st.ptr + 1) & 255; } return true; },
+        read() { const v = r[st.ptr]; st.ptr = (st.ptr + 1) & 255; return v; },
+      }),
+    };
+  },
+  mpu6050: b => {
+    const st = b.old?.regs ? b.old : { regs: new Uint8Array(256), ptr: 0, expectReg: true };
+    const r = st.regs;
+    if (!b.old) r[0x6b] = 0x40; // sleeping after power-up
+    r[0x75] = 0x68;
+    const sample = () => {
+      const sleep = r[0x6b] & 0x40;
+      const aScale = 16384 / (1 << ((r[0x1c] >> 3) & 3)), gScale = 131 / (1 << ((r[0x1b] >> 3) & 3));
+      const vals = sleep ? [0, 0, 0, 0, 0, 0, 0] : [
+        +b.props.ax * aScale, +b.props.ay * aScale, +b.props.az * aScale, (+b.props.temp - 36.53) * 340,
+        +b.props.gx * gScale, +b.props.gy * gScale, +b.props.gz * gScale,
+      ];
+      vals.forEach((v, i) => { const w = Math.max(-32768, Math.min(32767, Math.round(v))) & 0xffff; r[0x3b + i * 2] = w >> 8; r[0x3c + i * 2] = w & 255; });
+    };
+    return {
+      id: b.part.id, type: 'mpu6050', state: st,
+      i2c: i2cTarget(b, () => parseInt(b.props.address) || 0x68, {
+        start(read) { if (!read) st.expectReg = true; else if (st.ptr >= 0x3b && st.ptr <= 0x48) sample(); },
+        write(v) { if (st.expectReg) { st.ptr = v; st.expectReg = false; } else { if (st.ptr !== 0x75) r[st.ptr] = v; st.ptr = (st.ptr + 1) & 255; } return true; },
+        read() { const v = r[st.ptr]; st.ptr = (st.ptr + 1) & 255; return v; },
+      }),
     };
   },
 
@@ -483,6 +631,17 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   },
 };
 
+function i2cTarget(b: B, addr: () => number, h: { start?(read: boolean): void; write(v: number): boolean; read(): number; stop?(): void }): I2CDevice {
+  return {
+    addr,
+    ok: () => b.sim.i2cWired(b.pin('SDA'), b.pin('SCL')) && b.sim.devicePowered(b.pin('VCC'), b.pin('GND')),
+    start: read => h.start?.(read),
+    write: v => h.write(v),
+    read: () => h.read(),
+    stop: () => h.stop?.(),
+  };
+}
+
 function potBehaviour(b: B): Inst {
   const G = b.pin('gnd'), S = b.pin('sig'), V = b.pin('vcc');
   const pos = Math.max(0, Math.min(100, +b.props.position)) / 100;
@@ -505,6 +664,22 @@ function digitalSensor(b: B, out: string, high: () => boolean): Inst {
     id: b.part.id, type: b.part.type, state: {},
     drive(s) { const pw = powered(s, b.pin('VCC'), b.pin('GND')); if (pw) s.drive(b.pin(out), high() ? pw.g + pw.V : pw.g, 3); },
   };
+}
+
+// ===================================================================== I2C bus
+class I2CBus implements TWIEventHandler {
+  private cur: I2CDevice | null = null;
+  constructor(private twi: AVRTWI, private sim: Simulator) {}
+  start() { this.twi.completeStart(); }
+  stop() { this.cur?.stop(); this.cur = null; this.twi.completeStop(); }
+  connectToSlave(addr: number, write: boolean) {
+    this.cur?.stop();
+    this.cur = this.sim.i2cDevice(addr);
+    this.cur?.start(!write);
+    this.twi.completeConnect(!!this.cur);
+  }
+  writeByte(v: number) { this.twi.completeWrite(this.cur ? this.cur.write(v) : false); }
+  readByte() { this.twi.completeRead(this.cur ? this.cur.read() & 0xff : 0xff); }
 }
 
 // ===================================================================== simulator
@@ -552,6 +727,20 @@ export class Simulator {
   get cycles() { return this.cpu && this.hasProgram ? this.cpu.cycles : this.idleCycles; }
   key(id: string, sub: string) { return !!this.inputs.get(`${id}:${sub}`); }
 
+  /** I2C: is this device's SDA/SCL on the same nets as the MCU's A4/A5? (uses the last solve) */
+  i2cWired(sda: number, scl: number) {
+    const m4 = this.mcuPins.find(m => m.name === 'A4'), m5 = this.mcuPins.find(m => m.name === 'A5');
+    return !!m4 && !!m5 && this.root[sda] === this.root[m4.idx] && this.root[scl] === this.root[m5.idx];
+  }
+  devicePowered(vcc: number, gnd: number) {
+    const v = this.lvl[this.root[vcc]], g = this.lvl[this.root[gnd]];
+    return !Number.isNaN(v) && !Number.isNaN(g) && v - g >= 2;
+  }
+  i2cDevice(addr: number): I2CDevice | null {
+    for (const x of this.insts) if (x.i2c && x.i2c.addr() === addr && x.i2c.ok()) return x.i2c;
+    return null;
+  }
+
   /** Run fn `us` microseconds of simulated time from now (needs firmware running). */
   schedule(us: number, fn: () => void) {
     if (!this.cpu || !this.hasProgram) return;
@@ -574,6 +763,8 @@ export class Simulator {
       new AVRTimer(cpu, timer0Config); new AVRTimer(cpu, timer1Config); new AVRTimer(cpu, timer2Config);
       this.adc = new AVRADC(cpu, adcConfig);
       this.usart = new AVRUSART(cpu, usart0Config, F_CPU);
+      const twi = new AVRTWI(cpu, twiConfig, F_CPU);
+      twi.eventHandler = new I2CBus(twi, this);
       this.usart.onByteTransmit = b => {
         const ch = String.fromCharCode(b);
         this.serial = (this.serial + ch).slice(-20000);

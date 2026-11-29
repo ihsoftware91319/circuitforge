@@ -221,6 +221,63 @@ function circuit(parts: string[], wires: string[], hex = ''): Project {
   check('examples have no ERC errors/warnings', EXAMPLES.every(e => { const pr = load(e.id); const bad = runErc(pr).filter(x => x.severity !== 'info'); if (bad.length) console.log('   ', e.id, bad.map(b => b.message)); return !bad.length; }));
 }
 
+// ================================================================ I2C devices (real firmware + bundled libraries)
+{
+  const font = readFileSync('arduino/libraries/Adafruit_GFX/src/cf_font5x7.h', 'utf8');
+  const glyphH = font.split('\n').find(l => l.includes('// 72 H'))!.match(/0x[0-9A-F]{2}/g)!.map(x => parseInt(x, 16));
+  const { s } = sim('oled');
+  run(s, 400);
+  const l = live(s, 'oled1');
+  check('OLED: Adafruit_SSD1306 init turns display on', !!l.on);
+  check('OLED: "H" glyph drawn at (0,0) in display RAM', !!l.fb && glyphH.every((b, i) => l.fb![i] === b), `${[...(l.fb ?? []).slice(0, 5)]} vs ${glyphH}`);
+  const glyph = (ch: string) => font.split('\n').find(l => l.includes(`// ${ch.charCodeAt(0)} ${ch}`))!.match(/0x[0-9A-F]{2}/g)!.map(x => parseInt(x, 16));
+  const word = 'Hello, OLED!'.split('').flatMap(ch => [...glyph(ch), 0]);
+  check('OLED: whole "Hello, OLED!" line matches the font (lowercase too)', word.every((b, i) => l.fb![i] === b), `${[...l.fb!.slice(6, 12)]} vs ${word.slice(6, 12)}`);
+  check('OLED: orientation set upright (remap + COM reverse)', l.flip === 0, String(l.flip));
+  const a = Array.from(l.fb!.slice(512, 1024)).join(); run(s, 200); const b = Array.from(live(s, 'oled1').fb!.slice(512, 1024)).join();
+  check('OLED: animation updates the framebuffer', a !== b);
+  check('OLED: serial reports ready', s.serial.includes('OLED ready'));
+}
+{
+  const p = load('oled'); p.parts.find(x => x.id === 'oled1')!.props.address = '0x3D';
+  const s = new Simulator(p, p.firmware.hex); run(s, 200);
+  check('OLED at wrong address -> sketch reports not found', s.serial.includes('SSD1306 not found'), JSON.stringify(s.serial));
+}
+{
+  const { s } = sim('lcdi2c');
+  run(s, 1800);
+  const l = live(s, 'lcd1');
+  check('I2C LCD line 1 = "I2C LCD ready"', l.text?.[0].trimEnd() === 'I2C LCD ready', JSON.stringify(l.text));
+  check('I2C LCD line 2 counts', /^Count: \d+/.test(l.text?.[1] ?? ''), JSON.stringify(l.text?.[1]));
+  check('I2C LCD backlight on', !!l.on);
+}
+{
+  const { p, s } = sim('bmp280');
+  run(s, 400);
+  const m = /Temp: ([\d.-]+) C  Pressure: ([\d.]+) hPa  Altitude: ([\d.-]+) m/.exec(s.serial);
+  check('BMP280 reads 22.5 C / 1013.25 hPa / ~0 m', !!m && Math.abs(+m[1] - 22.5) < 0.05 && Math.abs(+m[2] - 1013.25) < 0.1 && Math.abs(+m[3]) < 1.5, m?.[0]);
+  setProp(p, s, 'bmp1', { pressure: 900, temp: -3.2 }); s.serial = ''; run(s, 1100);
+  const m2 = /Temp: ([\d.-]+) C  Pressure: ([\d.]+) hPa  Altitude: ([\d.-]+) m/.exec(s.serial);
+  check('BMP280 follows changes: 900 hPa -> ~988 m, -3.2 C', !!m2 && Math.abs(+m2[2] - 900) < 0.1 && Math.abs(+m2[3] - 988) < 6 && Math.abs(+m2[1] + 3.2) < 0.05, m2?.[0]);
+}
+{
+  const { p, s } = sim('mpu6050');
+  run(s, 300);
+  check('MPU6050 testConnection()', s.serial.includes('MPU6050 connected'), JSON.stringify(s.serial.slice(0, 40)));
+  setProp(p, s, 'imu1', { ax: 0.5, ay: 0, az: 0.866, gz: 45 }); s.serial = ''; run(s, 300);
+  const m = /pitch=([\d.-]+)  roll=([\d.-]+)  gyroZ=([\d.-]+)/.exec(s.serial);
+  check('MPU6050 tilt 30° pitch, gyro Z 45 °/s', !!m && Math.abs(+m[1] - 30) < 0.5 && Math.abs(+m[2]) < 0.5 && Math.abs(+m[3] - 45) < 0.5, m?.[0]);
+}
+{
+  const { p, s } = sim('i2cscan');
+  run(s, 300);
+  check('I2C scanner finds 0x3C, 0x68, 0x76', ['0x3C', '0x68', '0x76'].every(a => s.serial.includes(`Found I2C device at ${a}`)) && s.serial.includes('Done: 3 device(s)'), JSON.stringify(s.serial));
+  const q = { ...p, wires: p.wires.filter(w => !(w.a.part === 'bmp1' && w.a.pin === 'SDA')) };
+  check('ERC warns when an I2C device is missing SDA', runErc(q).some(e => /BMP|S\d/.test(e.message) && /SDA → A4/.test(e.message)), runErc(q).map(e => e.message).join(' | '));
+  const s2 = new Simulator(q, q.firmware.hex); run(s2, 300);
+  check('…and the scanner no longer finds it', s2.serial.includes('Done: 2 device(s)') && !s2.serial.includes('0x76'), JSON.stringify(s2.serial));
+}
+
 // ================================================================ boards & encoder (compiled on the fly)
 function compile(src: string): string | null {
   try {

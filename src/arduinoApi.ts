@@ -40,6 +40,11 @@ export const ARDUINO_GLOBALS: Completion[] = [
   snip('#include <DHT.h>\nDHT dht(${2}, DHT22);', { label: 'DHT', detail: 'library', info: 'DHT11/22: begin(), readTemperature(), readHumidity()', type: 'class' }),
   snip('#include <Stepper.h>\nStepper ${motor}(2048, 8, 10, 9, 11);', { label: 'Stepper', detail: 'library', info: 'setSpeed(rpm), step(n)', type: 'class' }),
   snip('#include <Keypad.h>\n', { label: 'Keypad', detail: 'library', info: 'Keypad(makeKeymap(keys), rowPins, colPins, rows, cols); getKey()', type: 'class' }),
+  snip('#include <Adafruit_SSD1306.h>\nAdafruit_SSD1306 display(128, 64, &Wire, -1);', { label: 'Adafruit_SSD1306', detail: 'library', info: 'OLED 128×64: begin(SSD1306_SWITCHCAPVCC, 0x3C), print, draw…, display()', type: 'class' }),
+  snip('#include <LiquidCrystal_I2C.h>\nLiquidCrystal_I2C lcd(${0x27}, 16, 2);', { label: 'LiquidCrystal_I2C', detail: 'library', info: 'I²C LCD: init(), backlight(), setCursor, print', type: 'class' }),
+  snip('#include <Adafruit_BMP280.h>\nAdafruit_BMP280 bmp;', { label: 'Adafruit_BMP280', detail: 'library', info: 'begin(0x76), readTemperature(), readPressure() Pa, readAltitude(1013.25)', type: 'class' }),
+  snip('#include <MPU6050.h>\nMPU6050 mpu;', { label: 'MPU6050', detail: 'library', info: 'initialize(), testConnection(), getMotion6(&ax,&ay,&az,&gx,&gy,&gz)', type: 'class' }),
+  ...['SSD1306_WHITE', 'SSD1306_BLACK', 'SSD1306_INVERSE', 'SSD1306_SWITCHCAPVCC'].map(c => k(c, 'constant')),
   ...['Wire', 'SPI', 'EEPROM', 'SoftwareSerial'].map(l => snip(`#include <${l}.h>\n`, { label: l, detail: 'library', type: 'class' })),
 ];
 
@@ -61,13 +66,24 @@ const MEMBERS: Record<string, Completion[]> = {
   Servo: ['attach(${9});', 'write(${90});', 'writeMicroseconds(${1500});', 'read()', 'detach();', 'attached()'].map(t => fn(t.split('(')[0], t, 'Servo', '')),
   DHT: ['begin();', 'readTemperature()', 'readHumidity()', 'readTemperature(true)', 'computeHeatIndex(${t}, ${h}, false)'].map(t => fn(t.split('(')[0] + (t.includes('true') ? ' (°F)' : ''), t, 'DHT', '')),
   Stepper: ['setSpeed(${10});', 'step(${steps});'].map(t => fn(t.split('(')[0], t, 'Stepper', '')),
+  Adafruit_SSD1306: ['begin(SSD1306_SWITCHCAPVCC, ${0x3C})', 'clearDisplay();', 'display();', 'setTextSize(${1});', 'setTextColor(SSD1306_WHITE);', 'setCursor(${0}, ${0});', 'print(${text});', 'println(${text});',
+    'drawPixel(${x}, ${y}, SSD1306_WHITE);', 'drawLine(${x0}, ${y0}, ${x1}, ${y1}, SSD1306_WHITE);', 'drawRect(${x}, ${y}, ${w}, ${h}, SSD1306_WHITE);', 'fillRect(${x}, ${y}, ${w}, ${h}, SSD1306_WHITE);',
+    'drawCircle(${x}, ${y}, ${r}, SSD1306_WHITE);', 'fillCircle(${x}, ${y}, ${r}, SSD1306_WHITE);', 'drawRoundRect(${x}, ${y}, ${w}, ${h}, ${r}, SSD1306_WHITE);', 'drawTriangle(${x0}, ${y0}, ${x1}, ${y1}, ${x2}, ${y2}, SSD1306_WHITE);',
+    'drawBitmap(${x}, ${y}, ${bitmap}, ${w}, ${h}, SSD1306_WHITE);', 'invertDisplay(${true});', 'setRotation(${0});', 'width()', 'height()'].map(t => fn(t.split('(')[0], t, 'Adafruit_SSD1306', '')),
+  LiquidCrystal_I2C: ['init();', 'backlight();', 'noBacklight();', 'setCursor(${col}, ${row});', 'print(${text});', 'clear();', 'home();', 'createChar(${0}, ${bitmap});', 'cursor();', 'blink();']
+    .map(t => fn(t.split('(')[0], t, 'LiquidCrystal_I2C', '')),
+  Adafruit_BMP280: ['begin(${0x76})', 'readTemperature()', 'readPressure()', 'readAltitude(${1013.25})'].map(t => fn(t.split('(')[0], t, 'Adafruit_BMP280', '')),
+  MPU6050: ['initialize();', 'testConnection()', 'getMotion6(&${ax}, &${ay}, &${az}, &${gx}, &${gy}, &${gz});', 'getAcceleration(&${x}, &${y}, &${z});', 'getRotation(&${x}, &${y}, &${z});', 'getTemperature()', 'setFullScaleAccelRange(MPU6050_ACCEL_FS_${2});']
+    .map(t => fn(t.split('(')[0], t, 'MPU6050', '')),
+  Wire: ['begin();', 'beginTransmission(${0x3C});', 'write(${byte});', 'endTransmission()', 'requestFrom(${0x68}, ${6});', 'available()', 'read()', 'setClock(${400000});'].map(t => fn(t.split('(')[0], t, 'TwoWire', '')),
   Keypad: ['getKey()', 'waitForKey()', 'getState()', 'setDebounceTime(${10});', 'setHoldTime(${500});'].map(t => fn(t.split('(')[0], t, 'Keypad', '')),
 };
 
 /** Figure out which class a variable belongs to from declarations like "LiquidCrystal lcd(...)". */
 function typeOfVar(doc: string, name: string): string | null {
   if (name === 'Serial') return 'Serial';
-  const m = new RegExp(`\\b(LiquidCrystal|Servo|DHT|Stepper|Keypad)\\s+${name}\\b`).exec(doc);
+  if (name === 'Wire') return 'Wire';
+  const m = new RegExp(`\\b(LiquidCrystal_I2C|LiquidCrystal|Servo|DHT|Stepper|Keypad|Adafruit_SSD1306|Adafruit_BMP280|MPU6050)\\s+${name}\\b`).exec(doc);
   return m ? m[1] : null;
 }
 
