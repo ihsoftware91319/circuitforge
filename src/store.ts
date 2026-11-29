@@ -44,6 +44,9 @@ interface State {
   savedRef: Project | null;
   projectsOpen: boolean;
   buildSheetOpen: boolean;
+  /** phone layout: which full-screen pane is showing */
+  mobilePane: 'canvas' | 'parts' | 'edit' | 'code' | 'monitor';
+  setMobilePane(p: 'canvas' | 'parts' | 'edit' | 'code' | 'monitor'): void;
   setBuildSheetOpen(o: boolean): void;
   /** 'save' asks for a name before the first save, 'saveAs' always */
   nameDialog: null | 'save' | 'saveAs';
@@ -92,6 +95,7 @@ export const useStore = create<State>((set, get) => ({
   savedRef: INITIAL_SAVED.clean ? INITIAL : null,
   projectsOpen: false,
   buildSheetOpen: false,
+  mobilePane: 'canvas',
   nameDialog: null,
   toast: null,
   selection: null,
@@ -207,6 +211,7 @@ export const useStore = create<State>((set, get) => ({
   markSaved(id) { set({ savedId: id, savedRef: get().project }); },
   setProjectsOpen(projectsOpen) { set({ projectsOpen }); },
   setBuildSheetOpen(buildSheetOpen) { set({ buildSheetOpen }); },
+  setMobilePane(mobilePane) { set(mobilePane === 'code' ? { mobilePane, rightTab: 'code' } : mobilePane === 'edit' ? { mobilePane, rightTab: get().rightTab === 'code' ? 'props' : get().rightTab } : { mobilePane }); },
   setNameDialog(nameDialog) { set({ nameDialog }); },
   showToast(text, kind = 'ok') {
     set({ toast: { text, kind } });

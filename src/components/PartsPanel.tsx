@@ -32,7 +32,7 @@ function Row({ def }: { def: PartDef }) {
   const toggle = useStore(s => s.toggleFavorite);
   return (
     <div className="prow" draggable onDragStart={e => { e.dataTransfer.setData('application/x-part', def.type); e.dataTransfer.effectAllowed = 'copy'; }}
-      onClick={() => addPart(def.type)} title={def.description}>
+      onClick={() => { addPart(def.type); useStore.getState().setMobilePane('canvas'); }} title={def.description}>
       <PartThumb def={def} />
       <div className="pinfo">
         <div className="pname">{def.name} {def.sim ? <span className="badge ok" title="Has a simulation model">sim</span> : <span className="badge no" title="Drawn on the canvas but ignored by the simulator">visual</span>}</div>

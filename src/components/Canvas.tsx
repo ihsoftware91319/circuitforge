@@ -21,6 +21,35 @@ export function Canvas() {
   const [hoverNet, setHoverNet] = useState<string | null>(null);
   const [hoverPin, setHoverPin] = useState<string | null>(null);
   const viewRef = useRef(view); viewRef.current = view;
+  const coarse = useMemo(() => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches, []);
+  // ---- touch: two-finger pinch zoom / pan
+  const touches = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ d0: number; m0: Pt; v0: { x: number; y: number; k: number } } | null>(null);
+  useEffect(() => {
+    const geom = () => { const [a, b] = [...touches.current.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }; };
+    const move = (e: PointerEvent) => {
+      if (!touches.current.has(e.pointerId)) return;
+      touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const p = pinch.current;
+      if (!p || touches.current.size < 2) return;
+      const r = svgRef.current!.getBoundingClientRect(), { d, m } = geom();
+      const k = Math.max(0.25, Math.min(3, p.v0.k * (d / Math.max(1, p.d0))));
+      const wx = (p.m0.x - r.left - p.v0.x) / p.v0.k, wy = (p.m0.y - r.top - p.v0.y) / p.v0.k;
+      setView({ k, x: m.x - r.left - wx * k, y: m.y - r.top - wy * k });
+    };
+    const up = (e: PointerEvent) => { touches.current.delete(e.pointerId); if (touches.current.size < 2) pinch.current = null; };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+  }, []);
+  const onAnyDown = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch') return;
+    touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.current.size === 2) {
+      const [a, b] = [...touches.current.values()];
+      pinch.current = { d0: Math.hypot(a.x - b.x, a.y - b.y), m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, v0: { ...viewRef.current } };
+      setWiring(null);
+    }
+  };
   const running = status !== 'stopped';
 
   useEffect(() => {
@@ -71,12 +100,15 @@ export function Canvas() {
   };
 
   const track = (onMove: (e: PointerEvent) => void, onUp?: (e: PointerEvent) => void) => {
-    const up = (e: PointerEvent) => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', up); onUp?.(e); };
-    window.addEventListener('pointermove', onMove);
+    const up = (e: PointerEvent) => { window.removeEventListener('pointermove', guarded); window.removeEventListener('pointercancel', up); window.removeEventListener('pointerup', up); onUp?.(e); };
+    const guarded = (e: PointerEvent) => { if (!pinch.current) onMove(e); };   // a second finger turns any drag into a pinch
+    window.addEventListener('pointermove', guarded);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const onBgDown = (e: React.PointerEvent) => {
+    if (pinch.current) return;
     if (wiring) { const w = toWorld(e); setWiring({ ...wiring, via: [...wiring.via, { x: snap(w.x), y: snap(w.y) }] }); return; }
     select(null);
     const sx = e.clientX, sy = e.clientY, v0 = { ...viewRef.current };
@@ -85,7 +117,7 @@ export function Canvas() {
 
   const onPartDown = (e: React.PointerEvent, id: string) => {
     e.stopPropagation();
-    if (wiring) return;
+    if (wiring || pinch.current) return;
     const p = project.parts.find(q => q.id === id)!;
     const def = PARTS[p.type];
     if (running && def.input) {
@@ -105,6 +137,7 @@ export function Canvas() {
 
   const onPinDown = (e: React.PointerEvent, g: PinGeo) => {
     e.stopPropagation();
+    if (pinch.current) return;
     if (wiring) {
       if (wiring.from.part !== g.ref.part || wiring.from.pin !== g.ref.pin) addWire(wiring.from, g.ref, wiring.via);
       setWiring(null);
@@ -147,6 +180,7 @@ export function Canvas() {
     <svg
       ref={svgRef}
       className="canvas"
+      onPointerDownCapture={onAnyDown}
       onPointerDown={onBgDown}
       onPointerMove={e => { if (wiring) setWiring({ ...wiring, at: toWorld(e) }); }}
       onDragOver={e => e.preventDefault()}
@@ -227,7 +261,7 @@ export function Canvas() {
               onPointerEnter={() => { setHoverNet(netOf.get(g.key) ?? null); setHoverPin(g.key); }}
               onPointerLeave={() => { setHoverNet(null); setHoverPin(null); }}
               style={{ cursor: 'crosshair' }}>
-              <circle cx={g.pt.x} cy={g.pt.y} r={8} fill="transparent" />
+              <circle cx={g.pt.x} cy={g.pt.y} r={coarse ? 11 : 8} fill="transparent" />
               <circle cx={g.pt.x} cy={g.pt.y} r={hot ? 4.5 : 3.2} className={`pin ${connected ? 'on' : ''} ${hot ? 'hot' : ''}`} />
               {hoverPin === g.key && (
                 <g pointerEvents="none">
@@ -239,8 +273,8 @@ export function Canvas() {
           );
         })}
       </g>
-      {wiring && <text x={12} y={22} className="hint">Click a pin to finish · click empty space to add a bend · Esc to cancel</text>}
-      {!project.parts.length && <text x="50%" y="50%" textAnchor="middle" className="empty">Drag parts from the library, or press Ctrl+K</text>}
+      {wiring && <text x={12} y={22} className="hint">{coarse ? 'Tap a pin to finish · tap empty space to bend · tap the first pin to cancel' : 'Click a pin to finish · click empty space to add a bend · Esc to cancel'}</text>}
+      {!project.parts.length && <text x="50%" y="50%" textAnchor="middle" className="empty">{coarse ? 'Tap “Parts” below to add components' : 'Drag parts from the library, or press Ctrl+K'}</text>}
     </svg>
   );
 }
