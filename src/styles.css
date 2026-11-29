@@ -31,7 +31,7 @@ kbd { background: var(--panel2); border: 1px solid var(--border); border-bottom-
 .btn.danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
 select, input:not([type=checkbox]):not([type=range]) { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-bg); border-color: var(--accent); }
-.status { padding: 3px 10px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+.status { padding: 3px 10px; border-radius: 99px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); font-size: 12px; white-space: nowrap; }
 .status.running { color: var(--ok); border-color: var(--ok); } .status.paused { color: var(--warn); border-color: var(--warn); }
 
 .panel { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
@@ -196,3 +196,23 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-bg);
   .dialog.buildsheet .btn, .dialog.buildsheet .tabs { display: none; }
   .bs-body { overflow: visible; }
 }
+
+/* ---- real MQTT broker bridge */
+.bridge { border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); margin: 4px 0; }
+.bridge.connected { border-color: rgba(81,207,102,.55); }
+.bridge.error { border-color: rgba(255,107,107,.55); }
+.bridge-head { display: flex; gap: 6px; align-items: center; padding: 6px 8px; cursor: pointer; user-select: none; }
+.bridge-head .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.bridge-head .led.connected { background: #51cf66; box-shadow: 0 0 6px #51cf66; }
+.bridge-head .led.connecting { background: #fcc419; }
+.bridge-head .led.error { background: var(--danger); }
+.bridge-form { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px; }
+.bridge-form .field { display: flex; flex-direction: column; gap: 2px; }
+.bridge-form .field > span { color: var(--muted); }
+.bridge-form input { min-width: 0; width: 100%; }
+.bridge-form .row2 { display: flex; gap: 4px; }
+.hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+.hint.warn { color: #e0a800; }
+.hint.err { color: var(--danger); }
+.hint code { font-size: 11px; }
+.mrow.cloud .mono:nth-child(2) { color: #74c0fc; }

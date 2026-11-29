@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { Simulator, type SimSnapshot } from './engine';
+import { F_CPU, Simulator, type SimSnapshot } from './engine';
 import { useStore } from '../store';
+import { bridge } from './bridge';
 
 export type RunStatus = 'stopped' | 'running' | 'paused';
 
@@ -66,6 +67,7 @@ function create_(): Simulator {
   const s = new Simulator(project, project.firmware.hex);
   s.speed = useLive.getState().speed;
   s.onSerial = () => { /* serial text is published from the frame loop */ };
+  bridge.attach(s.broker, () => s.cycles / F_CPU);
   return s;
 }
 
@@ -99,6 +101,7 @@ export function stop() {
   updateAudio(null);
   unsub?.(); unsub = null;
   sim = null;
+  bridge.attach(null, () => 0);
   useLive.setState({ status: 'stopped', snap: null, serial: '', pressed: {} });
 }
 

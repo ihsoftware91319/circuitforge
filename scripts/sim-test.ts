@@ -7,6 +7,8 @@ import { EXAMPLES } from '../src/examples/projects';
 import { Simulator } from '../src/sim/engine';
 import { PARTS } from '../src/parts';
 import { runErc } from '../src/netlist';
+import { MqttBridge, PacketReader, mqttPackets } from '../src/sim/bridge';
+import { MqttBroker } from '../src/sim/mqtt';
 import { buildSheetMarkdown, makeBuildSheet, readiness } from '../src/buildsheet';
 import type { PartInst, Project } from '../src/model';
 
@@ -511,6 +513,41 @@ int main(void){ DDRB|=1; for(;;){ PORTB^=1; _delay_us(500);} }`) ?? '');
   const q: Project = { ...p, parts: [...p.parts, { id: 'v5', type: 'vcc', ref: 'VCC9', x: 0, y: 0, rot: 0, props: {} }], wires: [...p.wires, { id: 'wv', a: { part: 'v5', pin: 'v' }, b: { part: esp.id, pin: 'D27' } }] };
   const s = new Simulator(q, q.firmware.hex); await s.espReady; run(s, 100);
   check('HW runtime: 5 V on an ESP32 pin is reported', s.snapshot().hw.some(h => /D27 saw 5 V/.test(h.message)), JSON.stringify(s.snapshot().hw));
+}
+
+{
+  // real-broker bridge, against an in-memory fake MQTT broker (no network)
+  const sent: { type: number; topic?: string; payload?: string; filters?: string[] }[] = [];
+  let sock: any = null;
+  class FakeWS {
+    readyState = 0; binaryType = ''; onopen: any; onmessage: any; onerror: any; onclose: any;
+    reader = new PacketReader();
+    constructor(public url: string, public proto: string[]) { sock = this; setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 0); }
+    send(b: Uint8Array) {
+      for (const p of this.reader.push(b)) {
+        const dec = new TextDecoder();
+        if (p.type === 1) { this.recv(new Uint8Array([0x20, 2, 0, 0])); sent.push({ type: 1 }); }
+        else if (p.type === 3) { const tl = (p.body[0] << 8) | p.body[1]; const topic = dec.decode(p.body.slice(2, 2 + tl)), payload = dec.decode(p.body.slice(2 + tl)); sent.push({ type: 3, topic, payload }); this.recv(mqttPackets.publish(topic, payload, false)); }
+        else if (p.type === 8) { const f: string[] = []; let o = 2; while (o < p.body.length) { const l = (p.body[o] << 8) | p.body[o + 1]; f.push(dec.decode(p.body.slice(o + 2, o + 2 + l))); o += 3 + l; } sent.push({ type: 8, filters: f }); }
+      }
+    }
+    recv(b: Uint8Array) { this.onmessage?.({ data: b.slice().buffer }); }
+    close() { this.readyState = 3; }
+  }
+  const local = new MqttBroker(); const dev: string[] = [];
+  local.connect('esp', (t, p) => dev.push(`${t}=${p}`)); local.subscribe('esp', 'home/room/led');
+  const br = new MqttBridge(FakeWS as any); br.attach(local, () => 1);
+  br.connect({ url: 'wss://broker.example.com/mqtt', prefix: 'ps/x' });
+  await new Promise(r => setTimeout(r, 10));
+  check('bridge: connects with MQTT subprotocol', br.status === 'connected' && sock.proto[0] === 'mqtt', br.message);
+  check('bridge: subscribes to prefix/#', sent.some(p => p.type === 8 && p.filters?.[0] === 'ps/x/#'), JSON.stringify(sent));
+  local.publish('esp', 'home/room/temperature', '24.0', false, 1);
+  check('bridge: forwards sim publishes with the prefix', sent.some(p => p.type === 3 && p.topic === 'ps/x/home/room/temperature' && p.payload === '24.0'));
+  check('bridge: drops its own echo', !local.log.some(m => m.from === 'bridge'));
+  sock.recv(mqttPackets.publish('ps/x/home/room/led', 'on', false));
+  check('bridge: real broker message reaches the device', dev.includes('home/room/led=on'), dev.join());
+  check('bridge: ws:// is refused on an https page', (() => { const b2 = new MqttBridge(FakeWS as any); (globalThis as any).location = { protocol: 'https:' }; b2.connect({ url: 'ws://x' }); delete (globalThis as any).location; return b2.status === 'error'; })());
+  br.disconnect();
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);
