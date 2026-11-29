@@ -469,8 +469,8 @@ function drawRelay(c: DrawCtx): ReactNode {
 }
 function drawGate(kind: string) {
   return ({ w, h }: DrawCtx): ReactNode => {
-    const inv = kind.startsWith('n') && kind !== 'not' || kind === 'not';
-    const base = kind.replace(/^n(?!ot)/, '');
+    const inv = (kind.startsWith('n') && kind !== 'not') || kind === 'not' || kind === 'xnor';
+    const base = kind === 'xnor' ? 'xor' : kind === 'buf' ? 'not' : kind.replace(/^n(?!ot)/, '');
     const body = base === 'not' ? 'M12 4 L44 20 L12 36 Z'
       : base === 'and' ? 'M12 4 H28 A16 16 0 0 1 28 36 H12 Z'
       : 'M10 4 Q30 4 44 20 Q30 36 10 36 Q18 20 10 4 Z';
@@ -520,6 +520,100 @@ function drawProbe(c: DrawCtx): ReactNode {
   );
 }
 
+
+// ---------------------------------------------------------------- logic tools & instruments
+function drawLogicState(c: DrawCtx): ReactNode {
+  const one = c.live.reading === '1' || (c.live.reading === undefined && c.props.state === '1');
+  return (
+    <g>
+      {lead(30, 20, 40, 20)}
+      <rect x={2} y={4} width={30} height={32} rx={3} fill={one ? '#e03131' : '#1c7ed6'} stroke="rgba(0,0,0,.5)" strokeWidth={1.5} />
+      <text x={17} y={27} textAnchor="middle" fontSize={18} fontWeight={800} fill="#fff" fontFamily={MONO} transform={up(c, 17, 27)}>{one ? '1' : '0'}</text>
+    </g>
+  );
+}
+function drawClock(c: DrawCtx): ReactNode {
+  const on = !!c.live.on;
+  return (
+    <g>
+      {lead(50, 20, 60, 20)}
+      <rect x={2} y={2} width={48} height={36} rx={4} fill="#2b2f36" stroke="#000" />
+      <path d="M8 26 h7 v-12 h8 v12 h8 v-12 h8 v12 h5" fill="none" stroke={on ? '#51cf66' : '#8ce99a'} strokeWidth={1.6} />
+      <circle cx={44} cy={8} r={2.5} fill={on ? '#51cf66' : '#1b3a1f'} />
+    </g>
+  );
+}
+const SCOPE_COLORS = ['#ffd43b', '#4dabf7', '#ff6b6b', '#69db7c'];
+function drawScope(c: DrawCtx): ReactNode {
+  const sx = 26, sy = 14, sw = c.w - 36, sh = c.h - 34, lane = sh / 4;
+  const tr = c.live.traces ?? [];
+  return (
+    <g>
+      <rect width={c.w} height={c.h} rx={6} fill="#3a3f47" stroke="#111" strokeWidth={1.5} />
+      <rect x={sx} y={sy} width={sw} height={sh} fill="#071a12" stroke="#000" />
+      {Array.from({ length: 11 }, (_, i) => <line key={`v${i}`} x1={sx + (i * sw) / 10} y1={sy} x2={sx + (i * sw) / 10} y2={sy + sh} stroke="#14382a" strokeWidth={0.6} />)}
+      {Array.from({ length: 5 }, (_, i) => <line key={`h${i}`} x1={sx} y1={sy + i * lane} x2={sx + sw} y2={sy + i * lane} stroke="#1d4d39" strokeWidth={0.8} />)}
+      {tr.map((pts, ch) => {
+        if (!pts.length) return null;
+        const y = (v: number) => sy + lane * (ch + 1) - 2 - (Math.max(0, Math.min(5.5, v)) / 5.5) * (lane - 4);
+        // floating (unconnected) stretches are left blank instead of being drawn as 0 V
+        let d = '', prevOk = false, prevY = 0;
+        pts.forEach(([x, v]) => {
+          const px = sx + x * sw;
+          if (Number.isNaN(v)) { prevOk = false; return; }
+          const py = y(v);
+          d += prevOk ? ` H${px.toFixed(1)} V${py.toFixed(1)}` : ` M${px.toFixed(1)} ${py.toFixed(1)}`;
+          prevOk = true; prevY = py;
+        });
+        void prevY;
+        return d ? <path key={ch} d={d} fill="none" stroke={SCOPE_COLORS[ch]} strokeWidth={1.3} /> : null;
+      })}
+      {['A', 'B', 'C', 'D'].map((ch, i) => <text key={ch} x={14} y={sy + lane * i + lane / 2 + 3} textAnchor="middle" fontSize={8} fontWeight={700} fill={SCOPE_COLORS[i]}>{ch}</text>)}
+      <text x={sx} y={c.h - 7} fontSize={7.5} fill="#ced4da" fontFamily={MONO}>{c.props.timebase} ms/div · 0–5 V</text>
+      <text x={sx + sw} y={c.h - 7} textAnchor="end" fontSize={7.5} fill="#ffd43b" fontFamily={MONO}>{c.live.reading ? `A: ${c.live.reading}` : ''}</text>
+      <text x={8} y={c.h - 7} fontSize={6.5} fill="#adb5bd">GND</text>
+    </g>
+  );
+}
+function drawFF(title: string) {
+  return (c: DrawCtx): ReactNode => (
+    <g>
+      <rect x={10} y={8} width={c.w - 20} height={c.h - 16} rx={2} fill="var(--canvas)" stroke={STROKE} strokeWidth={1.6} />
+      <text x={c.w / 2} y={c.h / 2 + 3} textAnchor="middle" fontSize={9} fontWeight={700} fill={TEXT} transform={up(c, c.w / 2, c.h / 2 + 3)}>{title}</text>
+      {c.pins.map(p => {
+        const lx = p.x === 0 ? 14 : p.x === c.w ? c.w - 14 : p.x, ly = p.y === 0 ? 18 : p.y === c.h ? c.h - 12 : p.y + 3;
+        return <text key={p.id} x={lx} y={ly} textAnchor={p.x === 0 ? 'start' : p.x === c.w ? 'end' : 'middle'} fontSize={7} fill={TEXT} fontFamily={MONO} transform={up(c, lx, ly)}>{p.name}</text>;
+      })}
+      {c.pins.map(p => p.x === 0 ? lead(0, p.y, 10, p.y) : p.x === c.w ? lead(c.w - 10, p.y, c.w, p.y) : p.y === 0 ? lead(p.x, 0, p.x, 8) : lead(p.x, c.h - 8, p.x, c.h))}
+      {c.pins.some(p => p.id === 'CLK') && (() => { const p = c.pins.find(q => q.id === 'CLK')!; return <path d={`M10 ${p.y - 4} l5 4 l-5 4`} fill="none" stroke={STROKE} strokeWidth={1.2} />; })()}
+      <circle cx={c.w - 6} cy={c.h - 6} r={3} fill={c.live.on ? '#51cf66' : 'transparent'} />
+    </g>
+  );
+}
+function drawSpdt(c: DrawCtx): ReactNode {
+  const toB = c.props.pos === 'B';
+  return (
+    <g stroke={STROKE} strokeWidth={1.8} fill="none" strokeLinecap="round">
+      <line x1={0} y1={20} x2={14} y2={20} />
+      <line x1={14} y1={20} x2={44} y2={toB ? 30 : 10} strokeWidth={2.4} />
+      <line x1={46} y1={10} x2={60} y2={10} /><line x1={46} y1={30} x2={60} y2={30} />
+      <circle cx={14} cy={20} r={2.5} fill={STROKE} />
+      <text x={52} y={7} fontSize={7} fill={TEXT} stroke="none">A</text><text x={52} y={40} fontSize={7} fill={TEXT} stroke="none">B</text>
+    </g>
+  );
+}
+function drawL298(c: DrawCtx): ReactNode {
+  return (
+    <g>
+      <rect width={c.w} height={c.h} rx={4} fill="#b71c1c" stroke="#4a0b0b" strokeWidth={1.5} />
+      <rect x={c.w / 2 - 22} y={14} width={44} height={40} rx={2} fill="#111" stroke="#333" />
+      {Array.from({ length: 7 }, (_, i) => <rect key={i} x={c.w / 2 - 20 + i * 6} y={10} width={3} height={6} fill="#999" />)}
+      <text x={c.w / 2} y={38} textAnchor="middle" fontSize={8} fill="#ddd" fontFamily={MONO} transform={up(c, c.w / 2, 38)}>L298N</text>
+      {pinLabels(c)}
+    </g>
+  );
+}
+
 // ---------------------------------------------------------------- power symbols
 function drawGnd({ w }: DrawCtx): ReactNode {
   const x = w / 2;
@@ -556,7 +650,7 @@ const range = (key: string, label: string, min: number, max: number, unit = '', 
 const pct = (key: string, label: string) => range(key, label, 0, 100, '%');
 const pctLabel = (k: string) => (p: Record<string, any>) => `${Math.round(+p[k])}%`;
 
-const SENS = 'Sensors', ACT = 'Actuators', DISP = 'Displays', OUT = 'Output', IN = 'Input', PASS = 'Passive', SEMI = 'Semiconductors', LOGIC = 'Logic ICs', PWR = 'Power', INST = 'Instruments', BOARDS = 'Boards';
+const TOOLS = 'Logic tools', SENS = 'Sensors', ACT = 'Actuators', DISP = 'Displays', OUT = 'Output', IN = 'Input', PASS = 'Passive', SEMI = 'Semiconductors', LOGIC = 'Logic ICs', PWR = 'Power', INST = 'Instruments', BOARDS = 'Boards';
 
 export const PART_LIST: PartDef[] = [
   // ------------------------------------------------ boards
@@ -904,6 +998,42 @@ export const PART_LIST: PartDef[] = [
     draw: module('MPU-6050', '#1565c0', 'GY-521', c => <rect x={c.w / 2 - 9} y={c.h - 24} width={18} height={12} rx={1} fill="#111" />),
   },
 
+  {
+    type: 'touch', name: 'Touch Sensor TTP223', prefix: 'S', category: SENS, sim: true,
+    tags: ['capacitive', 'touch', 'button', 'ttp223', 'pad'], description: 'OUT is HIGH while touched. Hold the mouse on it while running.',
+    w: 60, h: 60, pins: row(['VCC', 'GND', 'OUT:SIG'], 60), props: [], defaults: {},
+    draw: module('', '#c62828', undefined, c => <g><circle cx={30} cy={24} r={16} fill={(c.live.pressedKeys ?? []).includes('btn') ? '#ffc9c9' : '#e9ecef'} stroke="#999" />{valueText(c, 'TOUCH', 27, '#495057')}</g>),
+    input: () => ({ momentary: 'btn' }),
+  },
+  {
+    type: 'soundsensor', name: 'Sound Sensor (KY-038)', prefix: 'S', category: SENS, sim: true,
+    tags: ['microphone', 'sound', 'clap', 'noise', 'ky-038', 'audio'], description: 'DO goes HIGH while a loud sound is detected. Click to toggle.',
+    w: 80, h: 60, pins: row(['VCC', 'GND', 'DO'], 60, 20), props: [{ key: 'loud', label: 'Loud sound', type: 'select', options: ['no', 'yes'] }], defaults: { loud: 'no' },
+    draw: module('', '#1565c0', undefined, c => <g><circle cx={22} cy={22} r={13} fill="#adb5bd" stroke="#555" /><circle cx={22} cy={22} r={8} fill="#222" />{valueText(c, c.props.loud === 'yes' ? 'LOUD' : 'quiet', 26)}</g>),
+    input: (_, p) => ({ toggle: { loud: p.loud === 'yes' ? 'no' : 'yes' } }),
+  },
+  {
+    type: 'flame', name: 'Flame Sensor', prefix: 'S', category: SENS, sim: true,
+    tags: ['fire', 'flame', 'ir', 'safety', 'alarm'], description: 'DO goes LOW when a flame is detected (like the real module). Click to toggle.',
+    w: 60, h: 60, pins: row(['VCC', 'GND', 'DO'], 60), props: [{ key: 'flame', label: 'Flame', type: 'select', options: ['no', 'yes'] }], defaults: { flame: 'no' },
+    draw: module('', '#283593', undefined, c => <g><ellipse cx={30} cy={18} rx={6} ry={9} fill="#111" />{c.props.flame === 'yes' && <path d="M30 4 q6 8 0 14 q-6 -6 0 -14" fill="#ff922b" />}{valueText(c, c.props.flame === 'yes' ? 'FLAME' : 'none', 40)}</g>),
+    input: (_, p) => ({ toggle: { flame: p.flame === 'yes' ? 'no' : 'yes' } }),
+  },
+  {
+    type: 'hall', name: 'Hall Sensor (KY-003)', prefix: 'S', category: SENS, sim: true,
+    tags: ['magnet', 'hall effect', 'a3144', 'rpm', 'position'], description: 'OUT goes LOW near a magnet. Click to toggle the magnet.',
+    w: 60, h: 60, pins: row(['VCC', 'GND', 'OUT'], 60), props: [{ key: 'magnet', label: 'Magnet near', type: 'select', options: ['no', 'yes'] }], defaults: { magnet: 'no' },
+    draw: module('HALL', '#37474f', undefined, c => valueText(c, c.props.magnet === 'yes' ? 'MAGNET' : '—', 40)),
+    input: (_, p) => ({ toggle: { magnet: p.magnet === 'yes' ? 'no' : 'yes' } }),
+  },
+  {
+    type: 'rain', name: 'Rain Sensor', prefix: 'S', category: SENS, sim: true,
+    tags: ['rain', 'water', 'weather', 'drop', 'leak'], description: 'AO falls as it gets wetter; DO goes LOW above the threshold.',
+    w: 80, h: 60, pins: row(['VCC', 'GND', 'DO', 'AO'], 60), optional: ['DO', 'AO'],
+    props: [pct('wet', 'Wetness'), pct('threshold', 'DO threshold')], defaults: { wet: 0, threshold: 40 }, label: pctLabel('wet'),
+    draw: module('RAIN', '#00695c', undefined, c => <g>{[0, 1, 2, 3].map(i => <rect key={i} x={10} y={8 + i * 6} width={60} height={2} fill="#c9a227" />)}</g>),
+  },
+
   // ------------------------------------------------ actuators
   {
     type: 'servo', name: 'Servo Motor SG90', prefix: 'M', category: ACT, sim: true,
@@ -932,11 +1062,11 @@ export const PART_LIST: PartDef[] = [
   },
 
   // ------------------------------------------------ logic
-  ...(['and', 'or', 'not', 'nand', 'nor', 'xor'] as const).map(g => ({
+  ...(['and', 'or', 'not', 'nand', 'nor', 'xor', 'xnor', 'buf'] as const).map(g => ({
     type: g, name: `${g.toUpperCase()} Gate`, prefix: 'U', category: LOGIC, sim: true,
-    tags: ['logic', 'gate', 'boolean', 'digital', '74hc', g === 'not' ? 'inverter' : '7400'],
+    tags: ['logic', 'gate', 'boolean', 'digital', '74hc', g === 'not' ? 'inverter' : g === 'buf' ? 'buffer' : '7400'],
     description: `Ideal ${g.toUpperCase()} gate (floating inputs read LOW).`,
-    w: 60, h: 40, pins: g === 'not' ? [pin('a', 'A', 0, 20), pin('y', 'Y', 60, 20)] : [pin('a', 'A', 0, 10), pin('b', 'B', 0, 30), pin('y', 'Y', 60, 20)],
+    w: 60, h: 40, pins: g === 'not' || g === 'buf' ? [pin('a', 'A', 0, 20), pin('y', 'Y', 60, 20)] : [pin('a', 'A', 0, 10), pin('b', 'B', 0, 30), pin('y', 'Y', 60, 20)],
     props: [], defaults: {}, draw: drawGate(g),
   } satisfies PartDef)),
   {
@@ -945,6 +1075,97 @@ export const PART_LIST: PartDef[] = [
     description: '8-bit serial-in / parallel-out. Shifts DS on SHCP↑, latches on STCP↑. Tie OE low, MR high.',
     w: 160, h: 60, pins: [...row(['VCC', 'Q0', 'DS', 'OE', 'STCP', 'SHCP', 'MR', 'Q7S'], 0), ...row(['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'GND'], 60)],
     optional: ['Q0', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q7S'], props: [], defaults: {}, draw: drawDip16('74HC595'),
+  },
+
+
+  // ------------------------------------------------ logic tools (Proteus-style)
+  {
+    type: 'logicstate', name: 'Logic State', prefix: 'L', category: TOOLS, sim: true,
+    tags: ['logicstate', 'toggle', 'source', 'input', '0 1', 'high low', 'proteus', 'digital'],
+    description: 'Drives its pin to a steady 1 (5 V) or 0 (0 V). Click it while running to flip it.',
+    w: 40, h: 40, pins: [pin('out', 'OUT', 40, 20)],
+    props: [{ key: 'state', label: 'State', type: 'select', options: ['0', '1'] }], defaults: { state: '0' },
+    draw: drawLogicState, input: (_, p) => ({ toggle: { state: p.state === '1' ? '0' : '1' } }),
+  },
+  {
+    type: 'logictoggle', name: 'Logic Toggle (momentary)', prefix: 'L', category: TOOLS, sim: true,
+    tags: ['logictoggle', 'momentary', 'pulse', 'source', 'push', 'proteus', 'digital'],
+    description: 'Outputs 1 only while you hold the mouse on it, 0 otherwise.',
+    w: 40, h: 40, pins: [pin('out', 'OUT', 40, 20)], props: [], defaults: {},
+    draw: drawLogicState, input: () => ({ momentary: 'btn' }),
+  },
+  {
+    type: 'clockgen', name: 'Clock Generator', prefix: 'CLK', category: TOOLS, sim: true,
+    tags: ['clock', 'square wave', 'oscillator', 'pulse', 'frequency', 'signal generator', 'dclock'],
+    description: 'Square wave (0 / 5 V) at the chosen frequency and duty cycle. Works with or without a microcontroller.',
+    w: 60, h: 40, pins: [pin('out', 'OUT', 60, 20)],
+    props: [{ key: 'freq', label: 'Frequency', type: 'select', options: ['0.5', '1', '2', '5', '10', '50', '100', '500', '1000', '5000', '10000'], unit: 'Hz' }, range('duty', 'Duty cycle', 5, 95, '%')],
+    defaults: { freq: '1', duty: 50 }, label: p => `${+p.freq >= 1000 ? +p.freq / 1000 + ' kHz' : p.freq + ' Hz'}`, draw: drawClock,
+  },
+  {
+    type: 'scope', name: 'Oscilloscope (4 ch)', prefix: 'OSC', category: INST, sim: true,
+    tags: ['oscilloscope', 'scope', 'waveform', 'signal', 'measure', 'frequency', 'virtual instrument'],
+    description: 'Four channels (A–D) referenced to GND, drawn live on its screen. Shows the frequency on channel A.',
+    w: 240, h: 150, pins: [pin('A', 'A', 0, 30), pin('B', 'B', 0, 60), pin('C', 'C', 0, 90), pin('D', 'D', 0, 120), pin('GND', 'GND', 120, 150, 'gnd')],
+    optional: ['B', 'C', 'D', 'GND'],
+    props: [{ key: 'timebase', label: 'Time / div', type: 'select', options: ['0.1', '0.5', '1', '5', '10', '50', '100', '500'], unit: 'ms' }], defaults: { timebase: '10' }, draw: drawScope,
+  },
+  {
+    type: 'dcsource', name: 'DC Voltage Source', prefix: 'V', category: PWR, sim: true,
+    tags: ['power supply', 'bench supply', 'voltage', 'adjustable', 'source', 'vdc'],
+    description: 'Adjustable ideal DC source (0–30 V) between + and −.',
+    w: 40, h: 60, pins: [pin('p', '+', 20, 0, 'power'), pin('n', '−', 20, 60, 'gnd')],
+    props: [range('volts', 'Voltage', 0, 30, ' V', 0.1)], defaults: { volts: 12 }, label: p => `${p.volts} V`, draw: c => drawBattery({ ...c, props: { volts: c.props.volts } }),
+  },
+  {
+    type: 'spdt', name: 'SPDT Toggle Switch', prefix: 'SW', category: IN, sim: true,
+    tags: ['changeover', 'selector', 'toggle', 'two way', 'switch'],
+    description: 'COM connects to A or B. Click to flip while running.',
+    w: 60, h: 40, pins: [pin('com', 'COM', 0, 20, 'passive'), pin('a', 'A', 60, 10, 'passive'), pin('b', 'B', 60, 30, 'passive')], optional: ['a', 'b'],
+    props: [{ key: 'pos', label: 'Position', type: 'select', options: ['A', 'B'] }], defaults: { pos: 'A' }, draw: drawSpdt,
+    input: (_, p) => ({ toggle: { pos: p.pos === 'B' ? 'A' : 'B' } }),
+  },
+  {
+    type: 'dff', name: 'D Flip-Flop', prefix: 'U', category: LOGIC, sim: true,
+    tags: ['flip flop', 'latch', 'register', '74hc74', 'memory', 'sequential', 'edge triggered'],
+    description: 'Q takes D on each rising CLK edge. S̄ / R̄ are active-low async set / reset (leave open if unused).',
+    w: 80, h: 80, pins: [pin('D', 'D', 0, 20), pin('CLK', 'CLK', 0, 60), pin('Q', 'Q', 80, 20), pin('nQ', 'Q̄', 80, 60), pin('S', 'S̄', 40, 0), pin('R', 'R̄', 40, 80)],
+    optional: ['nQ', 'S', 'R', 'Q'], props: [], defaults: {}, draw: drawFF('D FF'),
+  },
+  {
+    type: 'jkff', name: 'JK Flip-Flop', prefix: 'U', category: LOGIC, sim: true,
+    tags: ['flip flop', 'toggle', 't flip flop', 'counter', '74hc107', 'sequential'],
+    description: 'On a rising CLK: J K = 1 0 set, 0 1 reset, 1 1 toggle, 0 0 hold.',
+    w: 80, h: 80, pins: [pin('J', 'J', 0, 20), pin('CLK', 'CLK', 0, 40), pin('K', 'K', 0, 60), pin('Q', 'Q', 80, 20), pin('nQ', 'Q̄', 80, 60), pin('S', 'S̄', 40, 0), pin('R', 'R̄', 40, 80)],
+    optional: ['nQ', 'S', 'R', 'Q'], props: [], defaults: {}, draw: drawFF('JK FF'),
+  },
+  {
+    type: 'cd4017', name: 'CD4017 Decade Counter', prefix: 'U', category: LOGIC, sim: true,
+    tags: ['counter', 'decade', 'johnson', 'led chaser', 'sequencer', '4017'],
+    description: 'One of Q0–Q9 is high; each rising CLK moves to the next. RST high → Q0. EN (clock inhibit) high pauses.',
+    w: 160, h: 60, pins: [...row(['VDD', 'RST', 'CLK', 'EN:EN̄', 'CO', 'Q9', 'Q4', 'Q8'], 0), ...row(['Q5', 'Q1', 'Q0', 'Q2', 'Q6', 'Q7', 'Q3', 'VSS:VSS'], 60)],
+    optional: ['RST', 'EN', 'CO', 'Q0', 'Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9'], props: [], defaults: {}, draw: drawDip16('CD4017'),
+  },
+  {
+    type: 'hc138', name: '74HC138 3-to-8 Decoder', prefix: 'U', category: LOGIC, sim: true,
+    tags: ['decoder', 'demultiplexer', 'demux', 'address', '3 to 8', 'chip select'],
+    description: 'Y0̄–Y7̄ active low: the output picked by A2 A1 A0 goes low when Ē1, Ē2 are low and E3 high.',
+    w: 160, h: 60, pins: [...row(['VCC', 'Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'Y6'], 0), ...row(['A0', 'A1', 'A2', 'E1:Ē1', 'E2:Ē2', 'E3', 'Y7', 'GND'], 60)],
+    optional: ['Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'Y6', 'Y7', 'E3'], props: [], defaults: {}, draw: drawDip16('74HC138'),
+  },
+  {
+    type: 'cd4511', name: 'CD4511 BCD → 7-Segment', prefix: 'U', category: LOGIC, sim: true,
+    tags: ['bcd', 'seven segment driver', 'decoder', 'display driver', '4511', '7447'],
+    description: 'Drives a common-cathode display from a BCD digit on D C B A. LT̄ lamp test, BL̄ blank, LE latch (leave open if unused).',
+    w: 160, h: 60, pins: [...row(['VDD', 'f', 'g', 'a', 'b', 'c', 'd', 'e'], 0), ...row(['B', 'C', 'LT:LT̄', 'BL:BL̄', 'LE', 'D', 'A', 'VSS'], 60)],
+    optional: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'LT', 'BL', 'LE'], props: [], defaults: {}, draw: drawDip16('CD4511'),
+  },
+  {
+    type: 'l298n', name: 'L298N Motor Driver', prefix: 'U', category: ACT, sim: true,
+    tags: ['h bridge', 'motor driver', 'dc motor', 'robot', 'l293d', 'direction', 'pwm'],
+    description: 'Dual H-bridge. IN1/IN2 set OUT1/OUT2 (and IN3/IN4 → OUT3/OUT4) from VS; ENA/ENB PWM speed (open = jumper on).',
+    w: 160, h: 100, pins: [...row(['OUT1', 'OUT2'], 0, 20), ...row(['OUT3', 'OUT4'], 0, 120), ...row(['VS:12V', 'GND', 'ENA', 'IN1', 'IN2', 'IN3', 'IN4', 'ENB'], 100)],
+    optional: ['OUT1', 'OUT2', 'OUT3', 'OUT4', 'ENA', 'ENB', 'IN1', 'IN2', 'IN3', 'IN4'], props: [], defaults: {}, draw: drawL298,
   },
 
   // ------------------------------------------------ power

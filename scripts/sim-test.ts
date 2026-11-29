@@ -12,7 +12,8 @@ import type { PartInst, Project } from '../src/model';
 let failures = 0, passes = 0;
 const check = (name: string, cond: boolean, info = '') => { console.log(`${cond ? 'PASS' : 'FAIL'}  ${name} ${info}`); cond ? passes++ : failures++; };
 const hexOf = (id: string) => readFileSync(`src/examples/${id}.hex`, 'utf8');
-const load = (id: string) => EXAMPLES.find(e => e.id === id)!.make(readFileSync(`firmware/${id}.ino`, 'utf8'), hexOf(id));
+const fw = (id: string, ext: string) => { try { return readFileSync(ext === 'ino' ? `firmware/${id}.ino` : `src/examples/${id}.hex`, 'utf8'); } catch { return ''; } };
+const load = (id: string) => EXAMPLES.find(e => e.id === id)!.make(fw(id, 'ino'), fw(id, 'hex'));
 const sim = (id: string) => { const p = load(id); return { p, s: new Simulator(p, p.firmware.hex) }; };
 const run = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 10) s.advance(10); };
 const live = (s: Simulator, id: string) => s.snapshot().parts[id] ?? {};
@@ -276,6 +277,100 @@ function circuit(parts: string[], wires: string[], hex = ''): Project {
   check('ERC warns when an I2C device is missing SDA', runErc(q).some(e => /BMP|S\d/.test(e.message) && /SDA → A4/.test(e.message)), runErc(q).map(e => e.message).join(' | '));
   const s2 = new Simulator(q, q.firmware.hex); run(s2, 300);
   check('…and the scanner no longer finds it', s2.serial.includes('Done: 2 device(s)') && !s2.serial.includes('0x76'), JSON.stringify(s2.serial));
+}
+
+// ================================================================ logic tools, flip-flops, counters, drivers (no firmware)
+const reading = (s: Simulator, id: string) => s.snapshot().parts[id]?.reading;
+const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.advance(5); };
+{
+  const p = circuit(['ls:logicstate', 'pr:probe'], ['ls.out-pr.in']);
+  const s = new Simulator(p, ''); idle(s, 5); const a = reading(s, 'pr');
+  setProp(p, s, 'ls', { state: '1' }); idle(s, 5); const b = reading(s, 'pr');
+  check('Logic State drives 0 then 1', a === 'L' && b === 'H', `${a} -> ${b}`);
+  const q = circuit(['lt:logictoggle', 'pr:probe'], ['lt.out-pr.in']);
+  const s2 = new Simulator(q, ''); idle(s2, 5); const c = reading(s2, 'pr');
+  s2.setInput('lt', 'btn', true); idle(s2, 5); const d = reading(s2, 'pr');
+  check('Logic Toggle is 1 only while held', c === 'L' && d === 'H', `${c} -> ${d}`);
+}
+{
+  // 10 Hz clock -> scope A; D flip-flop wired as divide-by-2 (Q̄ -> D) -> scope B
+  const p = circuit(['ck:clockgen:freq=10', 'ff:dff', 'sc:scope:timebase=100', 'g:gnd'], ['ck.out-ff.CLK', 'ff.nQ-ff.D', 'ck.out-sc.A', 'ff.Q-sc.B', 'g.g-sc.GND']);
+  const s = new Simulator(p, ''); idle(s, 1200);
+  const tr = s.snapshot().parts['sc'].traces!;
+  const rises = (pts: [number, number][]) => pts.filter((x, i) => i && x[1] >= 2.5 && pts[i - 1][1] < 2.5).length;
+  check('Clock generator 10 Hz (scope reads ~10 Hz)', Math.abs(parseFloat(reading(s, 'sc') ?? '0') - 10) < 0.3, reading(s, 'sc'));
+  check('D flip-flop divides the clock by 2', Math.abs(rises(tr[0]) - 2 * rises(tr[1])) <= 1 && rises(tr[1]) >= 4, `${rises(tr[0])} vs ${rises(tr[1])}`);
+}
+{
+  const p = circuit(['ck:clockgen:freq=100', 'one:logicstate:state=1', 'ff:jkff', 'pr:probe'], ['ck.out-ff.CLK', 'one.out-ff.J', 'one.out-ff.K', 'ff.Q-pr.in']);
+  const s = new Simulator(p, ''); const seen = new Set<string>();
+  for (let i = 0; i < 20; i++) { idle(s, 7); seen.add(reading(s, 'pr')!); }
+  check('JK flip-flop toggles with J=K=1', seen.has('H') && seen.has('L'));
+}
+{
+  const outs = Array.from({ length: 10 }, (_, i) => `p${i}:probe`);
+  const p = circuit(['v:vcc', 'g:gnd', 'ck:clockgen:freq=100', 'c:cd4017', ...outs], ['v.v-c.VDD', 'g.g-c.VSS', 'ck.out-c.CLK', ...Array.from({ length: 10 }, (_, i) => `c.Q${i}-p${i}.in`)]);
+  const s = new Simulator(p, ''); const order: number[] = [];
+  for (let k = 0; k < 14; k++) { idle(s, 10); const snap = s.snapshot().parts; const hi = Array.from({ length: 10 }, (_, i) => snap[`p${i}`].reading).flatMap((r, i) => (r === 'H' ? [i] : [])); if (hi.length === 1 && order[order.length - 1] !== hi[0]) order.push(hi[0]); }
+  check('CD4017 walks Q0→Q9 and wraps, one output at a time', order.join(',').includes('7,8,9,0,1'), order.join(','));
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'd:hc138', 'a0:logicstate:state=1', 'a1:logicstate:state=0', 'a2:logicstate:state=1', ...Array.from({ length: 8 }, (_, i) => `y${i}:probe`)],
+    ['v.v-d.VCC', 'g.g-d.GND', 'g.g-d.E1', 'g.g-d.E2', 'v.v-d.E3', 'a0.out-d.A0', 'a1.out-d.A1', 'a2.out-d.A2', ...Array.from({ length: 8 }, (_, i) => `d.Y${i}-y${i}.in`)]);
+  const s = new Simulator(p, ''); idle(s, 5); const snap = s.snapshot().parts;
+  const lows = Array.from({ length: 8 }, (_, i) => snap[`y${i}`].reading).flatMap((r, i) => (r === 'L' ? [i] : []));
+  check('74HC138: A=101 pulls only Y5 low', lows.join() === '5', lows.join());
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'dec:cd4511', 'ds:seg7', 'A:logicstate:state=1', 'B:logicstate:state=1', 'C:logicstate:state=1', 'D:logicstate:state=0'],
+    ['v.v-dec.VDD', 'g.g-dec.VSS', 'A.out-dec.A', 'B.out-dec.B', 'C.out-dec.C', 'D.out-dec.D', 'ds.com-g.g', ...['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(x => `dec.${x}-ds.${x}`)]);
+  const s = new Simulator(p, ''); idle(s, 20); idle(s, 20);
+  const seg = (s.snapshot().parts['ds'].duties ?? []).slice(0, 7).map(v => (v > 0.5 ? 1 : 0)).join('');
+  check('CD4511 shows BCD 7 on a 7-segment (a,b,c lit)', seg === '1110000', seg);
+}
+{
+  const p = circuit(['bat:dcsource:volts=12', 'g:gnd', 'drv:l298n', 'm:dcmotor', 'in1:logicstate:state=1', 'in2:logicstate:state=0'],
+    ['bat.n-g.g', 'bat.p-drv.VS', 'g.g-drv.GND', 'in1.out-drv.IN1', 'in2.out-drv.IN2', 'drv.OUT1-m.p', 'drv.OUT2-m.n']);
+  const s = new Simulator(p, ''); idle(s, 30); idle(s, 30); const fwd = s.snapshot().parts['m'].spin ?? 0;
+  setProp(p, s, 'in1', { state: '0' }); setProp(p, s, 'in2', { state: '1' }); idle(s, 30); idle(s, 30); const rev = s.snapshot().parts['m'].spin ?? 0;
+  check('L298N drives the motor forward and in reverse', fwd > 0.9 && rev < -0.9, `${fwd} / ${rev}`);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:spdt', 'ra:resistor', 'la:led', 'rb:resistor', 'lb:led'], ['v.v-sw.com', 'sw.a-ra.a', 'ra.b-la.a', 'la.k-g.g', 'sw.b-rb.a', 'rb.b-lb.a', 'lb.k-g.g']);
+  const s = new Simulator(p, ''); idle(s, 20); idle(s, 20); const a = [s.snapshot().parts['la'].duty, s.snapshot().parts['lb'].duty].map(x => Math.round(x ?? 0)).join();
+  setProp(p, s, 'sw', { pos: 'B' }); idle(s, 20); idle(s, 20); const b = [s.snapshot().parts['la'].duty, s.snapshot().parts['lb'].duty].map(x => Math.round(x ?? 0)).join();
+  check('SPDT switch routes COM to A then B', a === '1,0' && b === '0,1', `${a} -> ${b}`);
+}
+{
+  const p = load('logiclab'); const s = new Simulator(p, '');
+  idle(s, 30); const off = s.snapshot().parts['led1'].duty ?? 0;
+  setProp(p, s, 'ls1', { state: '1' }); setProp(p, s, 'ls2', { state: '1' }); idle(s, 30); idle(s, 30); const on = s.snapshot().parts['led1'].duty ?? 0;
+  check('Logic lab example: 1 AND 1 lights the LED', off < 0.1 && on > 0.9, `${off} -> ${on}`);
+  idle(s, 600); check('Logic lab example: scope shows the 10 Hz clock', /Hz/.test(reading(s, 'osc1') ?? ''), reading(s, 'osc1'));
+}
+{
+  const results: string[] = [];
+  for (const g of ['xnor', 'buf']) {
+    let row = '';
+    for (const [a, b] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+      const pins = g === 'buf' ? [`${a ? 'v.v' : 'g.g'}-x.a`, 'x.y-pr.in'] : [`${a ? 'v.v' : 'g.g'}-x.a`, `${b ? 'v.v' : 'g.g'}-x.b`, 'x.y-pr.in'];
+      const s = new Simulator(circuit(['v:vcc', 'g:gnd', `x:${g}`, 'pr:probe'], pins), ''); idle(s, 5);
+      row += reading(s, 'pr') === 'H' ? '1' : '0';
+    }
+    results.push(`${g}=${row}`);
+  }
+  check('XNOR and BUF gates', results.join(' ') === 'xnor=1001 buf=0011', results.join(' '));
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:rain:wet=75', 'm:voltmeter', 'dsrc:dcsource:volts=7.5', 'm2:voltmeter', 't:touch', 'pt:probe', 'f:flame', 'pf:probe'],
+    ['v.v-r.VCC', 'g.g-r.GND', 'r.AO-m.p', 'g.g-m.n', 'dsrc.n-g.g', 'dsrc.p-m2.p', 'g.g-m2.n', 'v.v-t.VCC', 'g.g-t.GND', 't.OUT-pt.in', 'v.v-f.VCC', 'g.g-f.GND', 'f.DO-pf.in']);
+  const s = new Simulator(p, ''); idle(s, 20); idle(s, 20);
+  check('Rain sensor AO = 1.25 V at 75 % wet', reading(s, 'm') === '1.25 V', reading(s, 'm'));
+  check('DC source 7.5 V', reading(s, 'm2') === '7.50 V', reading(s, 'm2'));
+  const t0 = reading(s, 'pt'); s.setInput('t', 'btn', true); idle(s, 5); const t1 = reading(s, 'pt');
+  check('Touch sensor HIGH while touched', t0 === 'L' && t1 === 'H', `${t0} -> ${t1}`);
+  const f0 = reading(s, 'pf'); setProp(p, s, 'f', { flame: 'yes' }); idle(s, 5); const f1 = reading(s, 'pf');
+  check('Flame sensor DO goes LOW on flame', f0 === 'H' && f1 === 'L', `${f0} -> ${f1}`);
 }
 
 // ================================================================ boards & encoder (compiled on the fly)

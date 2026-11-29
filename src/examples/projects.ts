@@ -145,6 +145,17 @@ export const EXAMPLES: ExampleInfo[] = [
     ], [['uno.D9', 'r1.a'], ['r1.b', 'q1.b'], ['q1.e', 'uno.GND3'], ['q1.c', 'm1.n'], ['m1.p', 'v1.v']], s, h),
   },
   {
+    id: 'logiclab', title: 'Logic lab (no MCU)', blurb: 'Logic States → AND gate → LED, and a clock divided by a D flip-flop on the oscilloscope. Click the 0/1 boxes.',
+    make: (s, h) => build('Logic lab', [
+      ['ls1', 'logicstate', 60, 60], ['ls2', 'logicstate', 60, 120], ['and1', 'and', 160, 90], ['r1', 'resistor', 240, 100], ['led1', 'led', 310, 120, 0, { color: 'green' }], ['g1', 'gnd', 310, 200],
+      ['ck1', 'clockgen', 60, 260, 0, { freq: '10' }], ['ff1', 'dff', 160, 240], ['osc1', 'scope', 300, 240, 0, { timebase: '50' }], ['g2', 'gnd', 410, 400],
+    ], [
+      ['ls1.out', 'and1.a'], ['ls2.out', 'and1.b'], ['and1.y', 'r1.a'], ['r1.b', 'led1.a'], ['led1.k', 'g1.g'],
+      ['ck1.out', 'ff1.CLK'], ['ff1.nQ', 'ff1.D', [{ x: 250, y: 330 }, { x: 140, y: 330 }]],
+      ['ck1.out', 'osc1.A', [{ x: 130, y: 230 }, { x: 290, y: 230 }]], ['ff1.Q', 'osc1.B'], ['osc1.GND', 'g2.g'],
+    ], s || '// This circuit has no microcontroller – it is pure logic.\n// Add an Arduino Uno or Nano to the canvas to write code for it.\n', h),
+  },
+  {
     id: 'oled', title: 'OLED display (I²C)', blurb: 'SSD1306 128×64 with Adafruit_SSD1306: text, shapes and a bouncing ball.',
     make: (s, h) => build('OLED display (I²C)', [UNO, ['oled1', 'oled', 150, 460]], i2cWires('oled1'), s, h),
   },

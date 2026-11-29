@@ -573,13 +573,13 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   },
 
   // ---------------------------------------------------------- logic
-  ...Object.fromEntries((['and', 'or', 'not', 'nand', 'nor', 'xor'] as const).map(g => [g, (b: B) => {
-    const st = b.old ?? { out: g === 'not' || g === 'nand' || g === 'nor' ? 1 : 0 };
+  ...Object.fromEntries((['and', 'or', 'not', 'nand', 'nor', 'xor', 'xnor', 'buf'] as const).map(g => [g, (b: B) => {
+    const st = b.old ?? { out: g === 'not' || g === 'nand' || g === 'nor' || g === 'xnor' ? 1 : 0 };
     return {
       id: b.part.id, type: g, state: st,
       settle(s: Ctx) {
-        const A = s.hi(b.pin('a')), Bv = g === 'not' ? 0 : s.hi(b.pin('b'));
-        const out = g === 'and' ? A & Bv : g === 'or' ? A | Bv : g === 'not' ? 1 - A : g === 'nand' ? 1 - (A & Bv) : g === 'nor' ? 1 - (A | Bv) : A ^ Bv;
+        const A = s.hi(b.pin('a')), Bv = g === 'not' || g === 'buf' ? 0 : s.hi(b.pin('b'));
+        const out = g === 'and' ? A & Bv : g === 'or' ? A | Bv : g === 'not' ? 1 - A : g === 'buf' ? A : g === 'nand' ? 1 - (A & Bv) : g === 'nor' ? 1 - (A | Bv) : g === 'xnor' ? 1 - (A ^ Bv) : A ^ Bv;
         const ch = out !== st.out; st.out = out; return ch;
       },
       drive(s: Ctx) { s.drive(b.pin('y'), st.out ? 5 : 0, 3); },
@@ -611,6 +611,162 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
     };
   },
 
+  // ---------------------------------------------------------- sources & logic tools
+  logicstate: b => ({ id: b.part.id, type: 'logicstate', state: {}, order: 1, drive: s => s.drive(b.pin('out'), b.props.state === '1' ? +b.props.level || 5 : 0, 3), live: () => ({ reading: b.props.state === '1' ? '1' : '0' }) }),
+  logictoggle: b => ({ id: b.part.id, type: 'logictoggle', state: {}, order: 1, drive: s => s.drive(b.pin('out'), b.sim.key(b.part.id, 'btn') ? 5 : 0, 3), live: () => ({ reading: b.sim.key(b.part.id, 'btn') ? '1' : '0' }) }),
+  dcsource: b => {
+    const V = Math.max(0, Math.min(30, +b.props.volts || 0)), P = b.pin('p'), N = b.pin('n');
+    return {
+      id: b.part.id, type: 'dcsource', state: {}, order: 1,
+      drive(s) { if (s.p(N) === 3) s.drive(P, s.v(N) + V, 3); else if (s.p(P) === 3) s.drive(N, s.v(P) - V, 3); else { s.drive(N, 0, 3); s.drive(P, V, 3); } },
+    };
+  },
+  clockgen: b => {
+    const f = Math.max(0.1, Math.min(100_000, parseFloat(b.props.freq) || 1));
+    const duty = Math.max(1, Math.min(99, +b.props.duty || 50)) / 100;
+    const st = b.old?.gen !== undefined ? b.old : { level: 0, gen: 0 };
+    const gen = ++st.gen;                                // a rebuild starts a new chain; old timers stop
+    const tick = () => {
+      if (st.gen !== gen) return;
+      st.level ^= 1;
+      b.sim.schedule((st.level ? duty : 1 - duty) * 1e6 / f, tick);
+    };
+    b.sim.schedule((st.level ? duty : 1 - duty) * 1e6 / f, tick);
+    return { id: b.part.id, type: 'clockgen', state: st, order: 1, drive: s => s.drive(b.pin('out'), st.level ? 5 : 0, 3), live: () => ({ on: !!st.level }) };
+  },
+  spdt: b => ({ id: b.part.id, type: 'spdt', state: {}, merge: s => s.union(b.pin('com'), b.pin(b.props.pos === 'B' ? 'b' : 'a')) }),
+  touch: b => digitalSensor(b, 'OUT', () => b.sim.key(b.part.id, 'btn')),
+  soundsensor: b => digitalSensor(b, 'DO', () => b.props.loud === 'yes'),
+  flame: b => digitalSensor(b, 'DO', () => b.props.flame !== 'yes'),
+  hall: b => digitalSensor(b, 'OUT', () => b.props.magnet !== 'yes'),
+  rain: b => ({
+    id: b.part.id, type: 'rain', state: {},
+    drive(s) {
+      const pw = powered(s, b.pin('VCC'), b.pin('GND'));
+      if (!pw) return;
+      const wet = +b.props.wet / 100;
+      s.drive(b.pin('AO'), pw.g + pw.V * (1 - wet), 3);
+      s.drive(b.pin('DO'), wet >= +b.props.threshold / 100 ? pw.g : pw.g + pw.V, 3);
+    },
+  }),
+
+  // ---------------------------------------------------------- sequential logic
+  dff: b => flipflop(b, (st, s) => { st.q = s.hi(b.pin('D')); }),
+  jkff: b => flipflop(b, (st, s) => {
+    const j = s.hi(b.pin('J')), k = s.hi(b.pin('K'));
+    st.q = j && k ? 1 - st.q : j ? 1 : k ? 0 : st.q;
+  }),
+  cd4017: b => {
+    const st = b.old ?? { n: 0, prev: 0 };
+    const pin = b.pin;
+    return {
+      id: b.part.id, type: 'cd4017', state: st,
+      drive(s) {
+        const pw = powered(s, pin('VDD'), pin('VSS'));
+        if (!pw) return;
+        for (let i = 0; i < 10; i++) s.drive(pin(`Q${i}`), st.n === i ? pw.g + pw.V : pw.g, 3);
+        s.drive(pin('CO'), st.n < 5 ? pw.g + pw.V : pw.g, 3);
+      },
+      commit(s) {
+        if (!powered(s, pin('VDD'), pin('VSS'))) return false;
+        const clk = s.hi(pin('CLK')), rst = s.hi(pin('RST')), inh = s.hi(pin('EN'));
+        const before = st.n;
+        if (rst) st.n = 0;
+        else if (clk && !st.prev && !inh) st.n = (st.n + 1) % 10;
+        st.prev = clk;
+        return st.n !== before;
+      },
+    };
+  },
+  hc138: b => {
+    const st = b.old ?? { sel: -1 };
+    const pin = b.pin;
+    return {
+      id: b.part.id, type: 'hc138', state: st,
+      settle(s) {
+        const en = !s.hi(pin('E1')) && !s.hi(pin('E2')) && (s.p(pin('E3')) === 0 || s.hi(pin('E3')));
+        const sel = en ? s.hi(pin('A0')) | (s.hi(pin('A1')) << 1) | (s.hi(pin('A2')) << 2) : -1;
+        const ch = sel !== st.sel; st.sel = sel; return ch;
+      },
+      drive(s) {
+        const pw = powered(s, pin('VCC'), pin('GND'));
+        if (pw) for (let i = 0; i < 8; i++) s.drive(pin(`Y${i}`), st.sel === i ? pw.g : pw.g + pw.V, 3);
+      },
+    };
+  },
+  cd4511: b => {
+    const SEGS = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];   // 4511 blanks codes 10-15
+    const st = b.old ?? { pat: 0, latched: 0 };
+    const pin = b.pin;
+    return {
+      id: b.part.id, type: 'cd4511', state: st,
+      settle(s) {
+        const lt = s.p(pin('LT')) > 0 && !s.hi(pin('LT')), bl = s.p(pin('BL')) > 0 && !s.hi(pin('BL'));
+        const le = s.hi(pin('LE'));
+        const code = s.hi(pin('A')) | (s.hi(pin('B')) << 1) | (s.hi(pin('C')) << 2) | (s.hi(pin('D')) << 3);
+        if (!le) st.latched = code;
+        const pat = lt ? 0x7f : bl ? 0 : SEGS[st.latched] ?? 0;
+        const ch = pat !== st.pat; st.pat = pat; return ch;
+      },
+      drive(s) {
+        const pw = powered(s, pin('VDD'), pin('VSS'));
+        if (pw) ['a', 'b', 'c', 'd', 'e', 'f', 'g'].forEach((sg, i) => s.drive(pin(sg), (st.pat >> i) & 1 ? pw.g + pw.V : pw.g, 3));
+      },
+    };
+  },
+  l298n: b => {
+    const pin = b.pin;
+    return {
+      id: b.part.id, type: 'l298n', state: {},
+      drive(s) {
+        const pw = powered(s, pin('VS'), pin('GND'));
+        if (!pw) return;
+        for (const [en, a, bb, oa, ob] of [['ENA', 'IN1', 'IN2', 'OUT1', 'OUT2'], ['ENB', 'IN3', 'IN4', 'OUT3', 'OUT4']]) {
+          const enabled = s.p(pin(en)) === 0 || s.hi(pin(en));          // floating ENx = jumper fitted
+          if (!enabled) continue;
+          s.drive(pin(oa), s.hi(pin(a)) ? pw.g + pw.V : pw.g, 3);
+          s.drive(pin(ob), s.hi(pin(bb)) ? pw.g + pw.V : pw.g, 3);
+        }
+      },
+    };
+  },
+
+  // ---------------------------------------------------------- instruments
+  scope: b => {
+    const CH = ['A', 'B', 'C', 'D'];
+    const st = b.old?.tr ? b.old : { tr: CH.map(() => ({ t: [] as number[], v: [] as number[] })) };
+    return {
+      id: b.part.id, type: 'scope', state: st,
+      commit(s) {
+        CH.forEach((c, i) => {
+          const tr = st.tr[i], idx = b.pin(c);
+          const v = s.p(idx) ? s.v(idx) - (s.p(b.pin('GND')) ? s.v(b.pin('GND')) : 0) : NaN;
+          const last = tr.v[tr.v.length - 1];
+          if (tr.v.length && (last === v || (Number.isNaN(last) && Number.isNaN(v)))) return;
+          tr.t.push(s.cycles); tr.v.push(v);
+          if (tr.t.length > 6000) { tr.t.splice(0, 2000); tr.v.splice(0, 2000); }
+        });
+        return false;
+      },
+      live(c) {
+        // a window of traces for the screen: [{t (s, relative to now), v}] per channel
+        const span = (parseFloat(b.props.timebase) || 10) * 10 / 1000 * F_CPU;   // 10 divisions
+        const traces = st.tr.map((tr: { t: number[]; v: number[] }) => {
+          const pts: [number, number][] = [];
+          let i = tr.t.length - 1;
+          while (i > 0 && tr.t[i] > c - span) i--;
+          for (; i < tr.t.length; i++) pts.push([Math.max(0, (tr.t[i] - (c - span)) / span), tr.v[i]]);
+          if (pts.length) pts.push([1, pts[pts.length - 1][1]]);
+          return pts;
+        });
+        // frequency of channel A from its rising edges in the window
+        const a = st.tr[0]; let rises = 0, first = -1, last = -1;
+        for (let i = 1; i < a.t.length; i++) if (a.t[i] > c - span && a.v[i] >= 2.5 && !(a.v[i - 1] >= 2.5)) { rises++; if (first < 0) first = a.t[i]; last = a.t[i]; }
+        const hz = rises > 1 ? ((rises - 1) * F_CPU) / (last - first) : 0;
+        return { traces, reading: hz ? (hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(hz < 10 ? 2 : 1)} Hz`) : '' } as PartLive;
+      },
+    };
+  },
   // ---------------------------------------------------------- instruments
   voltmeter: b => {
     const st = b.old?.avg ? b.old : { avg: new Avg(b.now), ok: false };
@@ -659,6 +815,23 @@ function transistor(b: B, x: string, y: string, cond: (s: Ctx) => boolean): Inst
     live() { return { on: st.on }; },
   };
 }
+/** edge-triggered flip-flop with Q, Q̄ and optional active-low S̄ / R̄ (floating = inactive) */
+function flipflop(b: B, onEdge: (st: { q: number; prev: number }, s: Ctx) => void): Inst {
+  const st = b.old ?? { q: 0, prev: 0 };
+  return {
+    id: b.part.id, type: b.part.type, state: st,
+    drive(s) { s.drive(b.pin('Q'), st.q ? 5 : 0, 3); s.drive(b.pin('nQ'), st.q ? 0 : 5, 3); },
+    commit(s) {
+      const before = st.q, clk = s.hi(b.pin('CLK'));
+      const set = s.p(b.pin('S')) > 0 && !s.hi(b.pin('S')), rst = s.p(b.pin('R')) > 0 && !s.hi(b.pin('R'));
+      if (rst) st.q = 0; else if (set) st.q = 1; else if (clk && !st.prev) onEdge(st, s);
+      st.prev = clk;
+      return st.q !== before;
+    },
+    live() { return { on: !!st.q }; },
+  };
+}
+
 function digitalSensor(b: B, out: string, high: () => boolean): Inst {
   return {
     id: b.part.id, type: b.part.type, state: {},
@@ -743,13 +916,20 @@ export class Simulator {
 
   /** Run fn `us` microseconds of simulated time from now (needs firmware running). */
   schedule(us: number, fn: () => void) {
-    if (!this.cpu || !this.hasProgram) return;
-    this.cpu.addClockEvent(() => { fn(); this.solve(); }, Math.max(1, Math.round(us * US)));
+    const cycles = Math.max(1, Math.round(us * US));
+    if (this.cpu && this.hasProgram) { this.cpu.addClockEvent(() => { fn(); this.solve(); }, cycles); return; }
+    // no firmware running: keep our own timeline (clock generators etc. in plain logic circuits)
+    const ev = { t: this.idleCycles + cycles, fn };
+    let i = this.events.length;
+    while (i > 0 && this.events[i - 1].t > ev.t) i--;
+    this.events.splice(i, 0, ev);
   }
+  private events: { t: number; fn: () => void }[] = [];
 
   private boot() {
     this.serial = '';
     this.idleCycles = 0;
+    this.events = [];
     this.trace = {};
     for (const p of DIGITAL_PINS) this.trace[p] = { t: [], v: [] };
     this.lastLogic = {};
@@ -916,7 +1096,16 @@ export class Simulator {
   // ---------------------------------------------------------------- run
   advance(ms: number): number {
     const want = Math.min(ms * (F_CPU / 1000) * this.speed, 600_000);
-    if (!this.cpu || !this.hasProgram) { this.idleCycles += want; this.solve(); return want; }
+    if (!this.cpu || !this.hasProgram) {
+      const target = this.idleCycles + want;
+      let guard = 0;
+      while (this.events.length && this.events[0].t <= target && guard++ < 200_000) {
+        const ev = this.events.shift()!;
+        this.idleCycles = ev.t; ev.fn(); this.solve();
+      }
+      this.idleCycles = target; this.solve();
+      return want;
+    }
     const cpu = this.cpu;
     const target = cpu.cycles + want;
     while (cpu.cycles < target) { avrInstruction(cpu); cpu.tick(); }

@@ -42,6 +42,7 @@ export interface PartLive {
   fbVer?: number;
   inv?: boolean;
   flip?: number;          // bit0 mirror X, bit1 mirror Y (display orientation)
+  traces?: [number, number][][]; // oscilloscope: per channel [x 0..1, volts]
 }
 
 export interface DrawCtx {
