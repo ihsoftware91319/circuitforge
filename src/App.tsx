@@ -7,6 +7,7 @@ import { BottomPanel } from './components/BottomPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { EXAMPLE_LIST, useStore } from './store';
 import { pause, reset, run, setMuted, setSpeed, stop, useLive } from './sim/runtime';
+import { BuildSheetDialog } from './components/BuildSheet';
 import { NameDialog, ProjectsDialog, Toast, saveProject } from './components/Projects';
 
 function Toolbar() {
@@ -55,6 +56,7 @@ function Toolbar() {
           <option value="">Examples…</option>
           {EXAMPLE_LIST.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
         </select>
+        <button className="btn" onClick={() => st.setBuildSheetOpen(true)} title="Hardware readiness check, parts list and wiring list">🔧 Build</button>
         <button className="btn" onClick={() => saveProject()} title="Save (Ctrl+S)">💾 Save</button>
         <button className="btn" onClick={() => st.setProjectsOpen(true)} title="My projects (Ctrl+O)">📂 Projects</button>
         <button className="btn" onClick={() => st.setPaletteOpen(true)} title="Ctrl+K">⌘K</button>
@@ -119,6 +121,7 @@ export default function App() {
       <CommandPalette />
       <ProjectsDialog />
       <NameDialog />
+      <BuildSheetDialog />
       <Toast />
     </div>
   );

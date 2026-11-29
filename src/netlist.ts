@@ -6,6 +6,8 @@ export interface Problem {
   severity: 'error' | 'warning' | 'info';
   message: string;
   partId?: string;
+  /** 'hardware' = fine in simulation but would fail or cause damage on a real board */
+  kind?: 'hardware';
 }
 
 /** Union-find over every pin; wires merge pins into nets. */
@@ -85,6 +87,103 @@ export function runErc(project: Project): Problem[] {
       const floating = def.pins.filter(pn => !opt.has(pn.id) && !wired.has(`${p.id}.${pn.id}`));
       if (floating.length) out.push({ id: `float-${p.id}`, severity: def.sim ? 'warning' : 'info', message: `${p.ref}: ${floating.length === 1 ? 'pin' : 'pins'} ${floating.map(f => f.name).join(', ')} not connected.`, partId: p.id });
     }
+  }
+
+  out.push(...hardwareChecks(project, netOf, members));
+  return out;
+}
+
+// ======================================================================= hardware readiness
+const ESP_GPIO: Record<string, number> = { VP: 36, VN: 39, TX0: 1, RX0: 3, TX2: 17, RX2: 16 };
+export const espGpio = (pin: string) => { const d = /^D(\d+)$/.exec(pin); return d ? +d[1] : ESP_GPIO[pin]; };
+const gpioName = (pin: string) => { const g = espGpio(pin); return g === undefined ? pin : `GPIO${g}`; };
+const POWER_IN = /^(VCC|VDD|VS|V\+|\+Vs|\+)$/;
+
+/** Static checks for things that simulate fine but go wrong (or break parts) on real hardware. */
+export function hardwareChecks(project: Project, netOf: Map<string, string>, members: Map<string, string[]>): Problem[] {
+  const out: Problem[] = [];
+  const byId = new Map(project.parts.map(p => [p.id, p]));
+  const partOf = (k: string) => byId.get(k.split('.')[0]);
+  const defOf = (k: string) => PARTS[partOf(k)?.type ?? ''];
+  const pinOf = (k: string) => k.split('.')[1];
+  const pinName = (k: string) => defOf(k)?.pins.find(p => p.id === pinOf(k))?.name ?? pinOf(k);
+  const net = (k: string) => members.get(netOf.get(k) ?? '') ?? [];
+  const hw = (id: string, severity: Problem['severity'], message: string, partId?: string) => out.push({ id: `hw-${id}`, severity, message, partId, kind: 'hardware' });
+
+  /** voltage a pin supplies (if it is a supply), else undefined */
+  const supplyV = (k: string): number | undefined => {
+    const part = partOf(k), d = defOf(k); if (!part || !d) return undefined;
+    if (d.type === 'vcc') return 5;
+    if (d.type === 'vcc33') return 3.3;
+    if ((d.type === 'battery' || d.type === 'dcsource') && pinOf(k) === 'p') return parseFloat(part.props.volts) || 0;
+    return d.board?.power[pinOf(k)];
+  };
+  const netMaxV = (k: string) => Math.max(0, ...net(k).map(supplyV).filter((v): v is number => v !== undefined));
+  const isGnd = (k: string) => { const d = defOf(k); return !!d && (d.type === 'gnd' || !!d.board?.gnd.includes(pinOf(k))); };
+  const netHasGnd = (k: string) => net(k).some(isGnd);
+
+  const mcus = project.parts.filter(p => PARTS[p.type]?.board?.mcu);
+  const esps = mcus.filter(p => PARTS[p.type].board!.mcu === 'esp32');
+
+  for (const esp of esps) {
+    const def = PARTS[esp.type];
+    for (const pn of def.pins) {
+      const g = espGpio(pn.id);
+      if (g === undefined) continue;
+      const k = `${esp.id}.${pn.id}`, mem = net(k);
+      if (mem.length < 2) continue;
+      // 1. 5 V straight onto a 3.3 V pin
+      if (netMaxV(k) > 3.6) hw(`esp5v-${k}`, 'error', `${esp.ref} ${gpioName(pn.id)} is wired directly to ${netMaxV(k)} V. ESP32 pins are 3.3 V only (absolute max 3.6 V) – this can destroy the chip.`, esp.id);
+      // 2. a part powered from 5 V whose signal pin drives this GPIO
+      for (const m of mem) {
+        const part = partOf(m), d = defOf(m);
+        if (!part || !d || d.board || m === k || POWER_IN.test(pinName(m)) || isGnd(m)) continue;
+        if (['resistor', 'pot', 'slidepot', 'led', 'rgbled', 'diode', 'button', 'switch', 'tilt', 'dip4', 'keypad', 'spdt', 'probe', 'voltmeter', 'scope', 'npn', 'pnp', 'nmos', 'servo'].includes(d.type)) continue;
+        const vin = d.pins.find(q => POWER_IN.test(q.name) || q.id === 'VCC' || q.id === 'VDD');
+        if (!vin) continue;
+        const v = netMaxV(`${part.id}.${vin.id}`);
+        if (v > 3.6) hw(`esp5vdev-${m}-${k}`, 'warning', `${part.ref} (${d.name}) is powered from ${v} V, so its ${pinName(m)} pin can put ${v} V on ${esp.ref} ${gpioName(pn.id)}. Power it from 3V3 if it supports 3.3 V, or add a level shifter / divider.`, part.id);
+      }
+      // 3. boot-strapping pins
+      const pulledUp = mem.some(m => supplyV(m) !== undefined && (supplyV(m) ?? 0) > 1) ||
+        mem.some(m => defOf(m)?.type === 'resistor' && (() => { const other = `${partOf(m)!.id}.${pinOf(m) === 'a' ? 'b' : 'a'}`; return netMaxV(other) > 1; })());
+      if (g === 12 && pulledUp) hw(`esp12-${esp.id}`, 'warning', `${esp.ref} GPIO12 is pulled high. GPIO12 must be LOW at power-up (it selects the flash voltage) – the board may not boot. Use another pin.`, esp.id);
+      if (g === 2 && pulledUp) hw(`esp2-${esp.id}`, 'warning', `${esp.ref} GPIO2 is pulled high. It must be low or floating to enter upload mode – uploading may fail.`, esp.id);
+      if (g === 1 || g === 3) hw(`espuart-${esp.id}-${g}`, 'info', `${esp.ref} ${pn.name} (GPIO${g}) is the USB serial port. Anything wired here can disturb uploads and the Serial Monitor.`, esp.id);
+      if (g >= 34 && mem.some(m => ['led', 'rgbled', 'buzzer', 'relay', 'servo', 'dcmotor'].includes(defOf(m)?.type ?? '') || (defOf(m)?.type === 'resistor' && net(`${partOf(m)!.id}.${pinOf(m) === 'a' ? 'b' : 'a'}`).some(x => defOf(x)?.type === 'led'))))
+        hw(`espin-${k}`, 'error', `${esp.ref} GPIO${g} is input-only on the ESP32 – it cannot drive ${mem.map(m => partOf(m)?.ref).filter((r, i, a) => r && r !== esp.ref && a.indexOf(r) === i).join(', ')}. Use an output-capable pin (e.g. GPIO4, 5, 13–33).`, esp.id);
+    }
+    // 6. loads on the 3.3 V regulator
+    const v33 = net(`${esp.id}.3V3`);
+    for (const m of v33) {
+      const d = defOf(m);
+      if (d && ['servo', 'stepper', 'dcmotor', 'relay'].includes(d.type)) hw(`esp33load-${m}`, 'warning', `${partOf(m)!.ref} (${d.name}) is powered from the ESP32's 3V3 pin. It needs 5 V and more current than the regulator gives – use VIN (USB 5 V) or an external supply with a common GND.`, partOf(m)!.id);
+    }
+  }
+
+  for (const mcu of mcus.filter(p => PARTS[p.type].board!.mcu === 'atmega328p')) {
+    for (const pin of ['D0', 'D1']) if (net(`${mcu.id}.${pin}`).length > 1) hw(`avruart-${mcu.id}-${pin}`, 'info', `${mcu.ref} ${pin} is the USB serial port (${pin === 'D0' ? 'RX' : 'TX'}). Disconnect it while uploading, and don't combine it with Serial.`, mcu.id);
+    for (const m of net(`${mcu.id}.5V`)) if (defOf(m)?.type === 'servo') hw(`servo5v-${m}`, 'info', `${partOf(m)!.ref} runs from the board's 5V pin: fine for one small servo. For more (or bigger ones) use an external 5 V supply with a common GND.`, partOf(m)!.id);
+  }
+
+  // 7. I2C address conflicts
+  for (const mcu of mcus) {
+    const bus = PARTS[mcu.type].board!.i2c ?? { sda: 'A4', scl: 'A5' };
+    const sdaNet = netOf.get(`${mcu.id}.${bus.sda}`);
+    const seen = new Map<string, string>();
+    for (const p of project.parts) {
+      const d = PARTS[p.type];
+      if (!d?.i2c || netOf.get(`${p.id}.SDA`) !== sdaNet) continue;
+      const addr = String(p.props.address ?? '').toUpperCase().replace('0X', '0x');
+      if (seen.has(addr)) hw(`i2caddr-${addr}-${p.id}`, 'error', `I²C address conflict: ${seen.get(addr)} and ${p.ref} both use ${addr}. Change one module's address (jumper / AD0 pin).`, p.id);
+      else seen.set(addr, p.ref);
+    }
+  }
+
+  // 8. a separate supply without a common ground
+  if (mcus.length) for (const p of project.parts) {
+    if (p.type !== 'battery' && p.type !== 'dcsource') continue;
+    if (net(`${p.id}.p`).length > 1 && !netHasGnd(`${p.id}.n`)) hw(`gnd-${p.id}`, 'warning', `${p.ref}'s − terminal is not connected to the board's GND. Everything it powers needs a common ground with the microcontroller, or signals between them won't work.`, p.id);
   }
   return out;
 }

@@ -7,6 +7,7 @@ import { EXAMPLES } from '../src/examples/projects';
 import { Simulator } from '../src/sim/engine';
 import { PARTS } from '../src/parts';
 import { runErc } from '../src/netlist';
+import { buildSheetMarkdown, makeBuildSheet, readiness } from '../src/buildsheet';
 import type { PartInst, Project } from '../src/model';
 
 let failures = 0, passes = 0;
@@ -373,6 +374,31 @@ const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.a
   check('Flame sensor DO goes LOW on flame', f0 === 'H' && f1 === 'L', `${f0} -> ${f1}`);
 }
 
+
+// ================================================================ hardware readiness + build sheet
+{
+  const hwp = (p: Project) => runErc(p).filter(e => e.kind === 'hardware');
+  const has = (p: Project, re: RegExp, sev?: string) => hwp(p).some(e => re.test(e.message) && (!sev || e.severity === sev));
+  check('HW: 5 V wired to an ESP32 GPIO is an error', has(circuit(['u:esp32', 'v:vcc'], ['u.D4-v.v']), /3\.3 V only/, 'error'));
+  check('HW: 5 V-powered module output into ESP32 warns', has(circuit(['u:esp32', 'v:vcc', 'g:gnd', 'pir:pir'], ['v.v-pir.VCC', 'g.g-pir.GND', 'pir.OUT-u.D13', 'g.g-u.GND1']), /level shifter/, 'warning'), hwp(circuit(['u:esp32', 'v:vcc', 'g:gnd', 'pir:pir'], ['v.v-pir.VCC', 'g.g-pir.GND', 'pir.OUT-u.D13', 'g.g-u.GND1'])).map(e => e.message).join('|'));
+  check('HW: same module on 3V3 is fine', !has(circuit(['u:esp32', 'g:gnd', 'pir:pir'], ['u.3V3-pir.VCC', 'g.g-pir.GND', 'pir.OUT-u.D13', 'g.g-u.GND1']), /level shifter/));
+  check('HW: GPIO12 pull-up warns (boot strap)', has(circuit(['u:esp32', 'r:resistor:ohms=10000'], ['u.D12-r.a', 'u.3V3-r.b']), /GPIO12/));
+  check('HW: LED on input-only GPIO34 is an error', has(circuit(['u:esp32', 'r:resistor', 'l:led', 'g:gnd'], ['u.D34-r.a', 'r.b-l.a', 'l.k-g.g']), /input-only/, 'error'));
+  check('HW: duplicate I2C address is an error', has(circuit(['u:uno', 'o1:oled', 'o2:oled'], ['u.A4-o1.SDA', 'u.A5-o1.SCL', 'u.A4-o2.SDA', 'u.A5-o2.SCL']), /address conflict/, 'error'));
+  check('HW: different I2C addresses are fine', !has(circuit(['u:uno', 'o1:oled', 'o2:oled:address=0x3D'], ['u.A4-o1.SDA', 'u.A5-o1.SCL', 'u.A4-o2.SDA', 'u.A5-o2.SCL']), /address conflict/));
+  check('HW: battery without common GND warns', has(circuit(['u:uno', 'b:battery', 'm:dcmotor'], ['b.p-m.p', 'b.n-m.n']), /common ground/));
+  check('HW: servo on ESP32 3V3 warns', has(circuit(['u:esp32', 's:servo'], ['u.3V3-s.VCC', 'u.D18-s.SIG']), /3V3 pin/), hwp(circuit(['u:esp32', 's:servo'], ['u.3V3-s.VCC', 'u.D18-s.SIG'])).map(e => e.message).join('|') + ' pins:' + PARTS.servo.pins.map(x => x.id + '/' + x.name).join(','));
+  check('HW: Uno D0 in use gives info', has(circuit(['u:uno', 'b:button'], ['u.D0-b.a']), /USB serial/, 'info'));
+  check('HW: examples have no hardware errors', EXAMPLES.every(e => { const bad = hwp(load(e.id)).filter(x => x.severity === 'error'); if (bad.length) console.log('   ', e.id, bad.map(b => b.message)); return !bad.length; }));
+
+  const bs = makeBuildSheet(load('blink'));
+  check('Build sheet BOM lists the LED and resistor', bs.bom.some(b => /LED/.test(b.part)) && bs.bom.some(b => b.part === 'Resistor' && b.value), JSON.stringify(bs.bom));
+  check('Build sheet has a GND net and board pin map', bs.connections.some(c => c.net === 'GND') && bs.boardPins.length > 0, JSON.stringify(bs.connections));
+  check('Build sheet leaves out power symbols', !bs.bom.some(b => /Ground|Supply/.test(b.part)));
+  const md = buildSheetMarkdown(bs);
+  check('Build sheet markdown has all sections', ['Bill of materials', 'Board pin map', 'Wiring list', 'Hardware readiness'].every(h => md.includes(h)) && readiness(bs).ready, md.slice(0, 300));
+}
+
 // ================================================================ ESP32 (WebAssembly runtime)
 async function espSim(id: string) { const p = load(id); const s = new Simulator(p, p.firmware.hex); await s.espReady; return { p, s }; }
 {
@@ -474,6 +500,17 @@ int main(void){ DDRB|=1; for(;;){ PORTB^=1; _delay_us(500);} }`) ?? '');
   const s = new Simulator(p, p.firmware.hex); run(s, 100); run(s, 50);
   const f = live(s, 'bz').freq ?? 0;
   check('buzzer measures a 1 kHz tone', Math.abs(f - 1000) < 60, `${f.toFixed(0)} Hz`);
+}
+
+{
+  // runtime hardware checks: 5 V reaching an ESP32 pin while the sketch runs
+  const p = load('esp32blink');
+  const s0 = new Simulator(p, p.firmware.hex); await s0.espReady; run(s0, 100);
+  check('HW runtime: clean example has no runtime warnings', !s0.snapshot().hw.length, JSON.stringify(s0.snapshot().hw));
+  const esp = p.parts.find(x => x.type === 'esp32')!;
+  const q: Project = { ...p, parts: [...p.parts, { id: 'v5', type: 'vcc', ref: 'VCC9', x: 0, y: 0, rot: 0, props: {} }], wires: [...p.wires, { id: 'wv', a: { part: 'v5', pin: 'v' }, b: { part: esp.id, pin: 'D27' } }] };
+  const s = new Simulator(q, q.firmware.hex); await s.espReady; run(s, 100);
+  check('HW runtime: 5 V on an ESP32 pin is reported', s.snapshot().hw.some(h => /D27 saw 5 V/.test(h.message)), JSON.stringify(s.snapshot().hw));
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

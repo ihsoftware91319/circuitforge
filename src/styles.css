@@ -173,3 +173,26 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-bg);
 .mrow.out b { color: var(--warn); } .mrow.in b { color: var(--ok); }
 
 .logo-iot { color: var(--accent); }
+
+/* ---- build sheet */
+.dialog.buildsheet { width: min(900px, 96vw); max-height: 86vh; }
+.dialog.buildsheet .spacer { flex: 1; }
+.verdict { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); }
+.verdict.good { background: rgba(81,207,102,.1); border-color: rgba(81,207,102,.5); }
+.verdict.warn { background: rgba(252,196,25,.1); border-color: rgba(252,196,25,.5); }
+.verdict.bad { background: rgba(255,107,107,.1); border-color: rgba(255,107,107,.5); }
+.verdict span { color: var(--muted); font-size: 12px; }
+.tabs.inline { border-bottom: 1px solid var(--border); }
+.bs-body { overflow: auto; min-height: 160px; }
+.bs-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.bs-table th, .bs-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.bs-table th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+.hwtag { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; margin-right: 6px; border-radius: 4px; background: var(--accent); color: #fff; vertical-align: 1px; }
+.prob-actions { display: flex; justify-content: flex-end; padding: 4px 8px; }
+@media print {
+  body * { visibility: hidden; }
+  .dialog.buildsheet, .dialog.buildsheet * { visibility: visible; }
+  .dialog.buildsheet { position: absolute; inset: 0; width: 100%; max-height: none; box-shadow: none; border: 0; }
+  .dialog.buildsheet .btn, .dialog.buildsheet .tabs { display: none; }
+  .bs-body { overflow: visible; }
+}

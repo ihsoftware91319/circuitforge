@@ -36,6 +36,8 @@ export class Esp32Runtime {
   inLevel = new Uint8Array(40);
   adcVolts = new Float64Array(40);
   error: string | null = null;
+  /** things the sketch did that would misbehave on a real ESP32 (key → message) */
+  warnings = new Map<string, string>();
   wifi = { status: 6, connectAt: -1, ssid: '' };
   mqttId = `esp32-${Math.random().toString(36).slice(2, 7)}`;
   mqttUp = false;
@@ -136,7 +138,13 @@ export class Esp32Runtime {
     const rt = this;
     const pinChanged = () => this.host.onPinChange();
     return {
-      cf_pin_mode(pin: number, mode: number) { if (pin < 40) { rt.pins[pin].mode = mode; pinChanged(); } },
+      cf_pin_mode(pin: number, mode: number) {
+        if (pin >= 40) return;
+        if (pin >= 34 && (mode & 0x02)) rt.warnings.set(`out${pin}`, `pinMode(${pin}, OUTPUT): GPIO${pin} is input-only on a real ESP32 – it can never drive a load.`);
+        if (pin >= 34 && (mode === 0x05 || mode === 0x09)) rt.warnings.set(`pull${pin}`, `GPIO${pin} has no internal pull-up/pull-down on a real ESP32 – add an external resistor (10 kΩ).`);
+        if (pin >= 6 && pin <= 11) rt.warnings.set(`flash${pin}`, `GPIO${pin} is connected to the ESP32's flash chip – using it will crash a real board.`);
+        rt.pins[pin].mode = mode; pinChanged();
+      },
       cf_pin_write(pin: number, v: number) {
         if (pin >= 40) return;
         const p = rt.pins[pin];
@@ -144,7 +152,10 @@ export class Esp32Runtime {
         if (p.out !== v || p.pwm) { p.out = v; p.pwm = null; pinChanged(); }
       },
       cf_pin_read(pin: number) { if (rt.cost()) return 0; const p = rt.pins[pin]; return p && p.mode === OUTPUT ? p.out : rt.inLevel[pin] ?? 0; },
-      cf_adc_read(pin: number) { if (rt.cost(10)) return 0; return Math.max(0, Math.min(4095, Math.round(((rt.adcVolts[pin] ?? 0) / 3.3) * 4095))); },
+      cf_adc_read(pin: number) {
+        if (rt.cost(10)) return 0;
+        if (rt.wifi.status === 3 && [0, 2, 4, 12, 13, 14, 15, 25, 26, 27].includes(pin)) rt.warnings.set(`adc2_${pin}`, `analogRead(${pin}) while WiFi is on: GPIO${pin} is an ADC2 pin, which a real ESP32 can't read while WiFi is active. Use an ADC1 pin (GPIO32–39).`);
+        return Math.max(0, Math.min(4095, Math.round(((rt.adcVolts[pin] ?? 0) / 3.3) * 4095))); },
       cf_pwm(pin: number, freq: number, duty: number) {
         if (pin >= 40) return;
         const p = rt.pins[pin];

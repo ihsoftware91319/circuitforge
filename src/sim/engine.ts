@@ -20,6 +20,8 @@ export interface SimSnapshot {
   burned: string[];
   volts: Record<string, number | null>;
   shorts: string[];
+  /** runtime hardware warnings (things that would fail on a real board) */
+  hw: { id: string; message: string; severity: 'error' | 'warning'; partId?: string }[];
 }
 
 export function parseHex(text: string): Uint16Array {
@@ -915,6 +917,8 @@ export class Simulator {
   private lvl = new Float64Array(0);
   private root = new Int32Array(0);
   private shorts = new Set<string>();
+  private overV = new Map<string, number>();
+  private floatIn = new Map<string, number>();
   private lastLogic: Record<string, number> = {};
 
   constructor(project: Project, hex: string) {
@@ -970,7 +974,7 @@ export class Simulator {
     this.lastLogic = {};
     this.cpu = null;
     this.byId.clear();
-    this.esp?.dispose(); this.esp = null; this.i2cCur = null;
+    this.esp?.dispose(); this.esp = null; this.i2cCur = null; this.overV.clear(); this.floatIn.clear();
     const gen = ++this.espGen;
     const boardPart = this.project.parts.find(p => PARTS[p.type]?.board?.mcu);
     this.mcuKind = boardPart ? (PARTS[boardPart.type].board!.mcu === 'esp32' ? 'esp32' : 'avr') : null;
@@ -1177,6 +1181,8 @@ export class Simulator {
     if (esp) for (const m of this.mcuPins) {
       const v = ctx.v(m.idx), ps = esp.pins[m.gpio!];
       const high = !Number.isNaN(v) && v >= 1.65;
+      if (v > 3.6) this.overV.set(m.name, v);
+      if (ps.mode === 0x01 && Number.isNaN(v)) this.floatIn.set(m.name, m.idx);
       esp.setInput(m.gpio!, high, Number.isNaN(v) ? 0 : Math.max(0, Math.min(3.3, v)));
       const val = ps.mode === 0x03 ? (ps.pwm ? 1 : ps.out) : high ? 1 : 0;
       if ((ps.mode !== 0 || this.trace[m.name]) && this.lastLogic[m.name] !== val) {
@@ -1245,6 +1251,17 @@ export class Simulator {
     }
     const volts: Record<string, number | null> = {};
     for (const [k, i] of this.pinIndex) { const v = this.lvl[this.root[i]]; volts[k] = Number.isNaN(v) ? null : v; }
-    return { time: cycles / F_CPU, cycles, hasProgram: this.hasProgram, parts, burned, volts, shorts: [...this.shorts] };
+    const hw: SimSnapshot['hw'] = [];
+    if (this.esp) {
+      const ref = this.project.parts.find(p => p.id === this.espBoardId)?.ref ?? 'ESP32';
+      for (const [name, v] of this.overV) hw.push({ id: `ov${name}`, severity: 'error', message: `${ref} ${name} saw ${+v.toFixed(2)} V. ESP32 pins tolerate at most 3.6 V – on real hardware this damages the chip.`, partId: this.espBoardId ?? undefined });
+      for (const [name, idx] of this.floatIn) {
+        const r = this.root[idx];
+        const wired = [...this.pinIndex].filter(([k, i]) => this.root[i] === r && !k.startsWith(`${this.espBoardId}.`));
+        if (wired.length) hw.push({ id: `fl${name}`, severity: 'warning', message: `${ref} ${name} is an INPUT that floats when ${wired.map(([k]) => this.project.parts.find(p => p.id === k.split('.')[0])?.ref).filter(Boolean).join(', ')} is open. A real pin would read random values – use INPUT_PULLUP (switch to GND) or add a 10 kΩ pull-down.`, partId: this.espBoardId ?? undefined });
+      }
+      for (const [k, m] of this.esp.warnings) hw.push({ id: `esp${k}`, severity: k.startsWith('out') || k.startsWith('flash') ? 'error' : 'warning', message: m, partId: this.espBoardId ?? undefined });
+    }
+    return { time: cycles / F_CPU, cycles, hasProgram: this.hasProgram, parts, burned, volts, shorts: [...this.shorts], hw };
   }
 }

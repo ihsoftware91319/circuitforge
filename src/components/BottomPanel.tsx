@@ -151,15 +151,17 @@ function Problems() {
   const items = useMemo(() => runErc(project), [project]);
   const runtime = [
     ...(snap?.shorts ?? []).map((m, i) => ({ id: `rs${i}`, severity: 'error' as const, message: m, partId: undefined as string | undefined })),
+    ...(snap?.hw ?? []).map(h => ({ ...h, message: `${h.message} (seen while running)`, kind: 'hardware' as const })),
     ...(snap?.burned ?? []).map(id => ({ id: `rb${id}`, severity: 'error' as const, message: `${project.parts.find(p => p.id === id)?.ref ?? 'LED'} is conducting with no series resistance – it would burn out (runtime).`, partId: id })),
   ];
   const all = [...runtime, ...items].sort((a, b) => 'ewi'.indexOf(a.severity[0]) - 'ewi'.indexOf(b.severity[0]));
   return (
     <div className="problems">
       {!all.length && <div className="muted pad">No problems found. ✔</div>}
+      <div className="prob-actions"><button className="btn" onClick={() => useStore.getState().setBuildSheetOpen(true)}>🔧 Open build sheet</button></div>
       {all.map(p => (
         <div key={p.id} className={`prob ${p.severity}`} onClick={() => p.partId && select(p.partId)}>
-          <span className="sev">{p.severity === 'error' ? '●' : p.severity === 'warning' ? '▲' : 'ℹ'}</span>{p.message}
+          <span className="sev">{p.severity === 'error' ? '●' : p.severity === 'warning' ? '▲' : 'ℹ'}</span>{(p as any).kind === 'hardware' && <span className="hwtag" title="Works in the simulator, but would fail or cause damage on a real board">real HW</span>}{p.message}
         </div>
       ))}
     </div>
@@ -171,7 +173,7 @@ export function BottomPanel() {
   const setTab = useStore(s => s.setBottomTab);
   const project = useStore(s => s.project);
   const snap = useLive(s => s.snap);
-  const count = useMemo(() => runErc(project).filter(p => p.severity !== 'info').length + (snap?.shorts.length ?? 0) + (snap?.burned.length ?? 0), [project, snap?.shorts.length, snap?.burned.length]);
+  const count = useMemo(() => runErc(project).filter(p => p.severity !== 'info').length + (snap?.shorts.length ?? 0) + (snap?.burned.length ?? 0) + (snap?.hw?.length ?? 0), [project, snap?.shorts.length, snap?.burned.length, snap?.hw?.length]);
   return (
     <section className="bottom">
       <div className="tabs">

@@ -43,6 +43,8 @@ interface State {
   /** the project object as last saved/opened – unsaved changes = project !== savedRef */
   savedRef: Project | null;
   projectsOpen: boolean;
+  buildSheetOpen: boolean;
+  setBuildSheetOpen(o: boolean): void;
   /** 'save' asks for a name before the first save, 'saveAs' always */
   nameDialog: null | 'save' | 'saveAs';
   toast: { text: string; kind: 'ok' | 'error' } | null;
@@ -89,6 +91,7 @@ export const useStore = create<State>((set, get) => ({
   savedId: INITIAL_SAVED.id,
   savedRef: INITIAL_SAVED.clean ? INITIAL : null,
   projectsOpen: false,
+  buildSheetOpen: false,
   nameDialog: null,
   toast: null,
   selection: null,
@@ -203,6 +206,7 @@ export const useStore = create<State>((set, get) => ({
   },
   markSaved(id) { set({ savedId: id, savedRef: get().project }); },
   setProjectsOpen(projectsOpen) { set({ projectsOpen }); },
+  setBuildSheetOpen(buildSheetOpen) { set({ buildSheetOpen }); },
   setNameDialog(nameDialog) { set({ nameDialog }); },
   showToast(text, kind = 'ok') {
     set({ toast: { text, kind } });
