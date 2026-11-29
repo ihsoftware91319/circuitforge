@@ -1,4 +1,4 @@
-// Stepper-compatible driver (CircuitForge, MIT).
+// Stepper-compatible driver (ProtoSim IoT, MIT).
 #include "Stepper.h"
 
 Stepper::Stepper(int steps, int a, int b) : direction(0), numSteps(steps), pinCount(2), stepNumber(0), stepDelay(0), lastStep(0), p1(a), p2(b), p3(-1), p4(-1) {

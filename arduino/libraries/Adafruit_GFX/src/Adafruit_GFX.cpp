@@ -1,4 +1,4 @@
-// Graphics core with the commonly used Adafruit_GFX API (CircuitForge, MIT).
+// Graphics core with the commonly used Adafruit_GFX API (ProtoSim IoT, MIT).
 #include "Adafruit_GFX.h"
 #include "cf_font5x7.h"
 

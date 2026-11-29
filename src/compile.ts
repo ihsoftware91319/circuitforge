@@ -13,7 +13,7 @@ export interface CompileResult {
 
 export async function compile(source: string, board: string): Promise<CompileResult> {
   const offline = (log: string): CompileResult => ({ ok: false, offline: true, log, diagnostics: [], kind: 'arduino' });
-  const HELP = 'This copy of CircuitForge cannot reach a compile server, so it can run the bundled examples but not build your own code. Open the app from its own website (for example your Vercel deployment), which compiles online, or run it locally:  npm install && npm run dev';
+  const HELP = 'This copy of ProtoSim IoT cannot reach a compile server, so it can run the bundled examples but not build your own code. Open the app from its own website (for example your Vercel deployment), which compiles online, or run it locally:  npm install && npm run dev';
   try {
     const res = await fetch('/api/compile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, board }) });
     const json = (res.headers.get('content-type') ?? '').includes('json');

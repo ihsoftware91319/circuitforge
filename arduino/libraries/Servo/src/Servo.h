@@ -1,4 +1,4 @@
-// Servo-compatible driver using Timer1 compare interrupts (CircuitForge, MIT). Up to 12 servos.
+// Servo-compatible driver using Timer1 compare interrupts (ProtoSim IoT, MIT). Up to 12 servos.
 #pragma once
 #include <Arduino.h>
 

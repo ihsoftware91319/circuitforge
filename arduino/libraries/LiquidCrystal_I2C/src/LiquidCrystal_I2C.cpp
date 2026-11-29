@@ -1,4 +1,4 @@
-// HD44780 LCD behind a PCF8574 I2C backpack (CircuitForge, MIT).
+// HD44780 LCD behind a PCF8574 I2C backpack (ProtoSim IoT, MIT).
 // Backpack wiring: P0 = RS, P1 = RW, P2 = EN, P3 = backlight, P4..P7 = D4..D7.
 #include "LiquidCrystal_I2C.h"
 

@@ -126,5 +126,5 @@ export async function downloadFile(filename: string, text: string): Promise<'sav
 }
 /** Hosted pages may only offer common file types, so a sketch goes out as .txt there. */
 export const sketchFilename = (name: string) => `${safeName(name)}.${claudeUse() ? 'ino.txt' : 'ino'}`;
-export const projectFilename = (name: string) => `${safeName(name)}.cforge.json`;
+export const projectFilename = (name: string) => `${safeName(name)}.protosim.json`;
 const safeName = (n: string) => (n.trim() || 'project').replace(/[^\w\- ]+/g, '').replace(/\s+/g, '-').toLowerCase().slice(0, 60) || 'project';

@@ -1,4 +1,4 @@
-// CircuitForge ESP32 runtime (behavioural): implements the Arduino-ESP32 API on top of simulator imports.
+// ProtoSim IoT ESP32 runtime (behavioural): implements the Arduino-ESP32 API on top of simulator imports.
 #include "Arduino.h"
 #include "Wire.h"
 #include "WiFi.h"

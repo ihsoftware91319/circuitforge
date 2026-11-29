@@ -1,4 +1,4 @@
-// DHT11/DHT22-compatible driver (CircuitForge, MIT).
+// DHT11/DHT22-compatible driver (ProtoSim IoT, MIT).
 // Bits are decoded by comparing the length of each high pulse with the 50 us low gap before it,
 // counted in loop iterations, so the result does not depend on micros() while interrupts are off.
 #include "DHT.h"

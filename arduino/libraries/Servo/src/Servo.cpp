@@ -1,4 +1,4 @@
-// Servo-compatible driver using Timer1 compare interrupts (CircuitForge, MIT).
+// Servo-compatible driver using Timer1 compare interrupts (ProtoSim IoT, MIT).
 // Timer1 runs freely at 0.5 us/tick; the COMPA interrupt raises one servo pin at a time,
 // lowers it after its pulse width, then moves to the next. The frame is padded to 20 ms.
 #include "Servo.h"

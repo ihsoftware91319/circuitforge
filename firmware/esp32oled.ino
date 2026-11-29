@@ -12,7 +12,7 @@ void setup() {
     Serial.println("SSD1306 not found");
     for (;;) delay(1000);
   }
-  WiFi.begin("CircuitForge-WiFi", "simulated");
+  WiFi.begin("ProtoSim-WiFi", "simulated");
 }
 
 void loop() {

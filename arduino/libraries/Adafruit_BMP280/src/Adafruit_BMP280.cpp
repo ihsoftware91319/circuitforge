@@ -1,4 +1,4 @@
-// BMP280 driver (CircuitForge, MIT). Compensation formulas from the Bosch BMP280 datasheet, section 3.11.3.
+// BMP280 driver (ProtoSim IoT, MIT). Compensation formulas from the Bosch BMP280 datasheet, section 3.11.3.
 #include "Adafruit_BMP280.h"
 
 uint8_t Adafruit_BMP280::read8(uint8_t reg) {

@@ -4,7 +4,7 @@
 #include <PubSubClient.h>
 #include <DHT.h>
 
-const char *SSID = "CircuitForge-WiFi";
+const char *SSID = "ProtoSim-WiFi";
 const char *PASS = "simulated";
 const int LED = 5;
 

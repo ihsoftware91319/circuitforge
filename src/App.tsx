@@ -25,7 +25,7 @@ function Toolbar() {
 
   return (
     <header className="toolbar">
-      <div className="logo">⚡ CircuitForge</div>
+      <div className="logo">⚡ ProtoSim <span className="logo-iot">IoT</span></div>
       <button className="projname" onClick={() => st.setProjectsOpen(true)} title={savedId ? (dirty ? 'Unsaved changes – press Ctrl+S' : 'All changes saved') : 'Not saved yet – press Ctrl+S'}>
         <span className="pn">{name}</span>
         <span className={`dot ${savedId && !dirty ? 'clean' : 'dirty'}`}>{savedId ? (dirty ? '● unsaved' : '✓ saved') : '● not saved'}</span>

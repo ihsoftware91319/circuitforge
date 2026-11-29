@@ -50,7 +50,7 @@ export function openProjectFile(file: File) {
     stop();
     useStore.getState().loadProject(normalizeProject(p));
     useStore.getState().showToast(`Opened “${p.name ?? file.name}” – press Save to keep it in your projects`);
-  }).catch(() => useStore.getState().showToast('That file is not a CircuitForge project (.cforge.json).', 'error'));
+  }).catch(() => useStore.getState().showToast('That file is not a ProtoSim IoT project (.protosim.json).', 'error'));
 }
 
 const ago = (t: number) => {

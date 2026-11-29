@@ -126,7 +126,7 @@ void loop() {
 }
 `;
 
-export const NEW_ESP32_SKETCH = `// New ESP32 sketch. Wi-Fi and MQTT go to CircuitForge's built-in broker (see the IoT / MQTT tab).
+export const NEW_ESP32_SKETCH = `// New ESP32 sketch. Wi-Fi and MQTT go to ProtoSim IoT's built-in broker (see the IoT / MQTT tab).
 #include <WiFi.h>
 #include <PubSubClient.h>
 
@@ -136,7 +136,7 @@ PubSubClient mqtt(net);
 void setup() {
   Serial.begin(115200);
   pinMode(LED_BUILTIN, OUTPUT);
-  WiFi.begin("CircuitForge-WiFi", "simulated");
+  WiFi.begin("ProtoSim-WiFi", "simulated");
   while (WiFi.status() != WL_CONNECTED) delay(250);
   Serial.print("IP: ");
   Serial.println(WiFi.localIP());

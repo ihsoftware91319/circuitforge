@@ -1,4 +1,4 @@
-// MPU-6050 accelerometer / gyroscope (I2C) with the I2Cdev-style MPU6050 API (CircuitForge, MIT).
+// MPU-6050 accelerometer / gyroscope (I2C) with the I2Cdev-style MPU6050 API (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>

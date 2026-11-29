@@ -1,4 +1,4 @@
-// Simulated Wi-Fi: any SSID connects after ~1 s of simulated time. Traffic goes to CircuitForge's built-in MQTT broker.
+// Simulated Wi-Fi: any SSID connects after ~1 s of simulated time. Traffic goes to ProtoSim IoT's built-in MQTT broker.
 #pragma once
 #include "Arduino.h"
 #include "IPAddress.h"

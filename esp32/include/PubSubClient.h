@@ -1,4 +1,4 @@
-// MQTT client with the PubSubClient API, talking to CircuitForge's built-in broker (any host / port is accepted).
+// MQTT client with the PubSubClient API, talking to ProtoSim IoT's built-in broker (any host / port is accepted).
 #pragma once
 #include "Arduino.h"
 #include "WiFi.h"

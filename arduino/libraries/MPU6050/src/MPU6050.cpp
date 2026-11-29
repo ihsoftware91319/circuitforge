@@ -1,4 +1,4 @@
-// MPU-6050 driver (CircuitForge, MIT).
+// MPU-6050 driver (ProtoSim IoT, MIT).
 #include "MPU6050.h"
 
 void MPU6050::write8(uint8_t reg, uint8_t v) { Wire.beginTransmission(addr); Wire.write(reg); Wire.write(v); Wire.endTransmission(); }

@@ -1,4 +1,4 @@
-// DHT11/DHT22-compatible driver with the common "DHT sensor library" API (CircuitForge, MIT).
+// DHT11/DHT22-compatible driver with the common "DHT sensor library" API (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 

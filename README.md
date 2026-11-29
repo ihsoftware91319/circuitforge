@@ -1,6 +1,6 @@
-# CircuitForge
+# ProtoSim IoT
 
-A browser-based circuit + firmware simulator (working name) — a Proteus alternative focused on a fast, searchable,
+A browser-based circuit + firmware simulator — a Proteus alternative focused on a fast, searchable,
 manageable UI. Draw a schematic, compile C firmware, and run it on an emulated ATmega328P (Arduino Uno) before touching hardware.
 
 ## Run it
@@ -74,14 +74,14 @@ Write normal **Arduino sketches** in the Code tab: `setup()` / `loop()`, `pinMod
 * C++ highlighting, Arduino autocomplete (`Ctrl+Space`, also `Serial.` / `lcd.` members), bracket matching, search.
 * Shows flash and RAM use. Plain AVR C (a file with its own `main()`) still works too.
 * Libraries: `Adafruit_SSD1306` + `Adafruit_GFX`, `LiquidCrystal_I2C`, `Adafruit_BMP280`, `MPU6050`, `LiquidCrystal`, `Servo`, `Stepper`, `DHT`, `Keypad`
-  (API-compatible implementations written for CircuitForge) plus `Wire`, `SPI`, `EEPROM`, `SoftwareSerial` from the Arduino core.
+  (API-compatible implementations written for ProtoSim IoT) plus `Wire`, `SPI`, `EEPROM`, `SoftwareSerial` from the Arduino core.
   Other libraries (NeoPixel, etc.) are not available yet.
 * ESP32 / Pico code cannot run yet; the editor says so when the design only has one of those boards.
 
 ## ESP32
 
 ESP32 sketches use the Arduino-ESP32 API and compile to **WebAssembly**, which runs in the browser against a
-CircuitForge implementation of that API (`esp32/`). It is a *behavioural* model, not an Xtensa CPU emulator:
+ProtoSim IoT implementation of that API (`esp32/`). It is a *behavioural* model, not an Xtensa CPU emulator:
 
 * Works: `pinMode` / `digitalWrite` / `digitalRead` at 3.3 V (incl. `INPUT_PULLDOWN`), 12-bit `analogRead` on any pin,
   LEDC PWM (2.x channel API and 3.x `ledcAttach`), `analogWrite`, `tone`, `attachInterrupt`, `millis` / `micros` /

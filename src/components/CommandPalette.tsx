@@ -15,7 +15,7 @@ export function useCommands(): Cmd[] {
       { id: 'saveas', label: 'Save project as…', hint: 'Ctrl+Shift+S', keywords: 'copy duplicate rename', run: () => s().setNameDialog('saveAs') },
       { id: 'projects', label: 'My projects', hint: 'Ctrl+O', keywords: 'open load saved list', run: () => s().setProjectsOpen(true) },
       { id: 'newproj', label: 'New project', hint: '', keywords: 'blank empty start', run: () => s().setProjectsOpen(true) },
-      { id: 'dlproj', label: 'Download project file', hint: '.cforge.json', keywords: 'export backup file', run: () => { downloadProject(); } },
+      { id: 'dlproj', label: 'Download project file', hint: '.protosim.json', keywords: 'export backup file', run: () => { downloadProject(); } },
       { id: 'dlino', label: 'Download sketch', hint: '.ino', keywords: 'export code arduino file', run: () => { downloadSketch(); } },
       { id: 'run', label: 'Run / pause simulation', hint: 'Ctrl+Enter', keywords: 'start play simulate', run: () => (useLive.getState().status === 'running' ? pause() : run()) },
       { id: 'stop', label: 'Stop simulation', hint: '', keywords: 'halt end', run: stop },

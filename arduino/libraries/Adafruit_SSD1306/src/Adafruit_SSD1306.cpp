@@ -1,4 +1,4 @@
-// SSD1306 OLED driver (I2C) with the commonly used Adafruit_SSD1306 API (CircuitForge, MIT).
+// SSD1306 OLED driver (I2C) with the commonly used Adafruit_SSD1306 API (ProtoSim IoT, MIT).
 #include "Adafruit_SSD1306.h"
 #include <stdlib.h>
 #include <string.h>

@@ -1,4 +1,4 @@
-// Matrix keypad driver with the common "Keypad" library API (CircuitForge, MIT).
+// Matrix keypad driver with the common "Keypad" library API (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 

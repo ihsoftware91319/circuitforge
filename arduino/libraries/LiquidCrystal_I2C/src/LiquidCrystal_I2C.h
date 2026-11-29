@@ -1,4 +1,4 @@
-// HD44780 LCD behind a PCF8574 I2C backpack, LiquidCrystal_I2C-compatible API (CircuitForge, MIT).
+// HD44780 LCD behind a PCF8574 I2C backpack, LiquidCrystal_I2C-compatible API (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 #include <Print.h>

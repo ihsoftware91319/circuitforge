@@ -1,4 +1,4 @@
-// Stepper-compatible driver (CircuitForge, MIT). 2- and 4-wire, same step sequences as the Arduino library.
+// Stepper-compatible driver (ProtoSim IoT, MIT). 2- and 4-wire, same step sequences as the Arduino library.
 #pragma once
 #include <Arduino.h>
 

@@ -1,4 +1,4 @@
-// Matrix keypad driver (CircuitForge, MIT). Columns are driven LOW one at a time, rows read with pull-ups.
+// Matrix keypad driver (ProtoSim IoT, MIT). Columns are driven LOW one at a time, rows read with pull-ups.
 #include "Keypad.h"
 
 Keypad::Keypad(char *km, byte *r, byte *c, byte nr, byte nc)

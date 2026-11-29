@@ -1,4 +1,4 @@
-// BMP280 temperature / pressure sensor (I2C) with the commonly used Adafruit_BMP280 API (CircuitForge, MIT).
+// BMP280 temperature / pressure sensor (I2C) with the commonly used Adafruit_BMP280 API (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>

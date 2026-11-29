@@ -1,4 +1,4 @@
-// LiquidCrystal-compatible HD44780 driver (CircuitForge, MIT).
+// LiquidCrystal-compatible HD44780 driver (ProtoSim IoT, MIT).
 #include "LiquidCrystal.h"
 
 enum { CLEAR = 0x01, HOME = 0x02, ENTRY = 0x04, CONTROL = 0x08, SHIFT = 0x10, FUNC = 0x20, CGRAM = 0x40, DDRAM = 0x80 };

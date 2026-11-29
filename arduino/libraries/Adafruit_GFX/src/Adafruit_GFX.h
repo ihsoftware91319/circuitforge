@@ -1,4 +1,4 @@
-// Graphics core with the commonly used Adafruit_GFX API (CircuitForge, MIT).
+// Graphics core with the commonly used Adafruit_GFX API (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 #include <Print.h>

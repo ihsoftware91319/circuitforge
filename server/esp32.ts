@@ -1,5 +1,5 @@
 /**
- * ESP32 build pipeline: Arduino sketch -> WebAssembly running the CircuitForge Arduino-ESP32 runtime (esp32/).
+ * ESP32 build pipeline: Arduino sketch -> WebAssembly running the ProtoSim IoT Arduino-ESP32 runtime (esp32/).
  * clang (wasm32-wasi) + wasm-ld, then binaryen's asyncify so delay() can pause the sketch inside the simulator.
  */
 import { execFile } from 'node:child_process';
@@ -81,5 +81,5 @@ export async function buildEsp32(source: string): Promise<BuildResult> {
     rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
-const NO_TOOLCHAIN = 'ESP32 compiling is not available on this server: it needs clang (wasm32-wasi), wasm-ld and binaryen, which this deployment does not include.\nThe ESP32 examples still run here. To compile your own ESP32 sketches, run CircuitForge locally with:  sudo apt install clang lld wasi-libc libclang-rt-18-dev-wasm32 binaryen';
+const NO_TOOLCHAIN = 'ESP32 compiling is not available on this server: it needs clang (wasm32-wasi), wasm-ld and binaryen, which this deployment does not include.\nThe ESP32 examples still run here. To compile your own ESP32 sketches, run ProtoSim IoT locally with:  sudo apt install clang lld wasi-libc libclang-rt-18-dev-wasm32 binaryen';
 void stat; void basename;

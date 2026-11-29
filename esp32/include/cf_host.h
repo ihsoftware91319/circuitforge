@@ -1,4 +1,4 @@
-// Calls into the CircuitForge simulator (WebAssembly imports). Internal to the ESP32 runtime.
+// Calls into the ProtoSim IoT simulator (WebAssembly imports). Internal to the ESP32 runtime.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>

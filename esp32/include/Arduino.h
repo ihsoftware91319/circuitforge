@@ -1,4 +1,4 @@
-// CircuitForge ESP32 runtime: the Arduino-ESP32 API, running in the simulator (behavioural model, not Xtensa).
+// ProtoSim IoT ESP32 runtime: the Arduino-ESP32 API, running in the simulator (behavioural model, not Xtensa).
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>

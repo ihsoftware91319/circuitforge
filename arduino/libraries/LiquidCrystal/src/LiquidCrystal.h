@@ -1,4 +1,4 @@
-// LiquidCrystal-compatible HD44780 driver (CircuitForge, MIT).
+// LiquidCrystal-compatible HD44780 driver (ProtoSim IoT, MIT).
 #pragma once
 #include <Arduino.h>
 #include <Print.h>
