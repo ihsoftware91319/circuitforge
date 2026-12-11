@@ -7,6 +7,7 @@ import { EXAMPLES } from '../src/examples/projects';
 import { Simulator } from '../src/sim/engine';
 import { PARTS } from '../src/parts';
 import { runErc } from '../src/netlist';
+import { magnet, plugLinks, pluggedInto } from '../src/breadboard';
 import { MqttBridge, PacketReader, mqttPackets } from '../src/sim/bridge';
 import { MqttBroker } from '../src/sim/mqtt';
 import { buildSheetMarkdown, makeBuildSheet, readiness } from '../src/buildsheet';
@@ -207,6 +208,60 @@ function circuit(parts: string[], wires: string[], hex = ''): Project {
   const on = live(s, 'pr').reading;
   check('PC817 optocoupler pulls its output low only while the input LED is on', off === 'H' && on === 'L', `${off} -> ${on}`);
 }
+// ================================================================ breadboard
+const BB = (x = 0, y = 0): PartInst => ({ id: 'bb', type: 'breadboard', ref: 'BB1', x, y, rot: 0, props: {} });
+const on = (id: string, type: string, x: number, y: number, rot: 0 | 90 | 180 | 270 = 0, props: Record<string, any> = {}): PartInst => ({ id, type, ref: id.toUpperCase(), x, y, rot, props: { ...PARTS[type].defaults, ...props } });
+const wire = (a: string, b: string, i: number) => { const [pa, na] = a.split('.'), [pb, nb] = b.split('.'); return { id: `w${i}`, a: { part: pa, pin: na }, b: { part: pb, pin: nb } }; };
+{
+  // hole a3 = (80,100), a6 = (140,100); LED at 270° has its anode 20 left of x and cathode 40 right of x, at y+30
+  const p: Project = {
+    name: 'bb', firmware: { source: '', hex: '' },
+    parts: [BB(), on('v', 'vcc', 10, 10), on('g', 'gnd', 10, 40), on('r', 'resistor', 80, 90, 0, { ohms: 330 }), on('l', 'led', 160, 90, 270)],
+    wires: [wire('v.v', 'bb.tp1', 0), wire('g.g', 'bb.tn1', 1), wire('bb.c3', 'bb.tp3', 2), wire('bb.c9', 'bb.tn3', 3)],
+  };
+  check('breadboard: part pins that sit in holes are detected', plugLinks(p).length === 4, String(plugLinks(p).length));
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('breadboard: column strip + rails carry current to an LED', (live(s, 'l').duty ?? 0) > 0.9, String(live(s, 'l').duty));
+  check('breadboard: plugged parts raise no floating-pin warnings', !runErc(p).some(x => x.id.startsWith('float-')), JSON.stringify(runErc(p).filter(x => x.id.startsWith('float-')).map(x => x.message)));
+  check('breadboard: the plugged parts move with the board', pluggedInto(p, 'bb').sort().join() === 'l,r', pluggedInto(p, 'bb').join());
+  const bs = makeBuildSheet(p);
+  check('breadboard: not listed as a part to buy or as simulator-only', !bs.bom.some(b => /breadboard/i.test(b.part)) && !bs.virtualParts.some(v => /breadboard/i.test(v)));
+}
+{
+  // probe at e3 (80,180) vs probe at b5 (120,120); 5 V jumpered to f3 and c5. e3 and f3 are on opposite sides of the centre gap.
+  const p: Project = {
+    name: 'bb', firmware: { source: '', hex: '' },
+    parts: [BB(), on('v', 'vcc', 10, 10), on('pe', 'probe', 80, 170), on('pb', 'probe', 120, 110)],
+    wires: [wire('v.v', 'bb.f3', 0), wire('v.v', 'bb.c5', 1)],
+  };
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  check('breadboard: e3 is not joined to f3 across the centre gap, b5 is joined to c5', live(s, 'pe').reading === 'Z' && live(s, 'pb').reading === 'H', `${live(s, 'pe').reading} / ${live(s, 'pb').reading}`);
+}
+{
+  // resistor lying along a column (rotated 90°): both leads in strip 3 -> shorted
+  const p: Project = { name: 'bb', firmware: { source: '', hex: '' }, parts: [BB(), on('r', 'resistor', 50, 120, 90)], wires: [] };
+  const warn = runErc(p).find(x => x.id === 'strip-r');
+  check('breadboard: ERC warns when a part has two pins in the same strip', !!warn && /same breadboard strip/.test(warn.message), warn?.message ?? 'no warning');
+}
+{
+  // dropped half a hole off: the magnet moves it so both pins land in holes
+  const p: Project = { name: 'bb', firmware: { source: '', hex: '' }, parts: [BB()], wires: [] };
+  const t = magnet(p, 'resistor', 0, 90, 90);
+  const q: Project = { ...p, parts: [BB(), on('r', 'resistor', t.x, t.y)] };
+  check('breadboard: a part dropped between holes snaps into them', plugLinks(q).length === 2, `${t.x},${t.y}`);
+  const far = magnet(p, 'resistor', 0, 900, 900);
+  check('breadboard: far from the board nothing is nudged', far.x === 900 && far.y === 900);
+}
+{
+  // 7-segment / DIP style part straddling the gap: a 74HC595-sized chip with rows 60 apart bridges e and f
+  const p: Project = { name: 'bb', firmware: { source: '', hex: '' }, parts: [BB(), on('u', 'hc595', 30, 180)], wires: [] };
+  check('breadboard: a DIP chip straddles the centre gap with all 16 pins in holes', plugLinks(p).length === 16, String(plugLinks(p).length));
+}
+{
+  const p = load('breadboard'); const s = new Simulator(p, p.firmware.hex); s.advance(20); s.advance(20);
+  check('breadboard example: green LED is lit', (live(s, 'led1').duty ?? 0) > 0.9, String(live(s, 'led1').duty));
+}
+
 {
   const out = (reg: string, volts: string) => {
     const p = circuit(['bt:battery:volts=' + volts, 'g:gnd', `u:${reg}`, 'vm:voltmeter'], ['bt.p-u.IN', 'bt.n-g.g', 'u.GND-g.g', 'u.OUT-vm.p', 'vm.n-g.g']);

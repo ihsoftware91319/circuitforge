@@ -22,6 +22,8 @@ export interface PinDef {
   x: number;
   y: number;
   kind?: 'io' | 'power' | 'gnd' | 'analog' | 'passive';
+  /** pins of one part that share this value are connected inside the part (breadboard strips and rails) */
+  net?: string;
 }
 
 /** Live (simulation-time) state a part's drawing can react to. */
@@ -85,6 +87,8 @@ export interface PartDef {
   optional?: string[];
   /** power symbols etc.: don't print the reference designator */
   hideRef?: boolean;
+  /** breadboard-like socket board: every pin is a hole, and any part whose pin sits exactly on a hole is connected to it */
+  holes?: boolean;
   board?: BoardInfo;
   /** I2C part: SDA must reach the MCU's A4 and SCL its A5 */
   i2c?: boolean;

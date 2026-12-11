@@ -23,13 +23,14 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 ## What's in it
 
-**88 parts in 12 categories** – 80 with simulation models, 8 drawing-only (marked *visual* in the library).
+**89 parts in 13 categories** – 81 with simulation models, 8 drawing-only (marked *visual* in the library).
 
 | Category | Parts (simulated unless marked) |
 |---|---|
+| Prototyping | **Breadboard** (30 columns): holes a–e / f–j of a column are joined, four power rails, centre gap for chips. Parts plugged into the holes are wired automatically; click a hole to run a jumper. |
 | Boards | Arduino Uno, Nano (incl. analog-only A6/A7), Pro Mini 5V, **ESP32 DevKit** (see below) · Raspberry Pi Pico *visual* |
 | Passive | Resistor, potentiometer, slide pot, diode, Schottky diode · capacitor, electrolytic capacitor, inductor, crystal, Zener diode, fuse, NTC thermistor *visual* |
-| Semiconductors | NPN, PNP, N-MOSFET, P-MOSFET (switch models), PC817 optocoupler |
+| Semiconductors | NPN (TO-92), PNP (TO-92), N-MOSFET, P-MOSFET (TO-220) (switch models, breadboard-ready in-line legs), PC817 optocoupler |
 | Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), lamp (5/9/12 V), buzzer (plays audio, measures frequency) |
 | Displays | OLED 128×64 SSD1306 (I²C), LCD 16×2 HD44780 (parallel 4/8-bit and I²C backpack), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix |
 | Input | Push button, slide switch, SPDT toggle, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
@@ -42,7 +43,9 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).
 
-**23 examples** (19 Arduino sketches, 3 ESP32 sketches, a no-MCU logic lab): Blink, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner.
+**24 examples** (19 Arduino sketches, 3 ESP32 sketches, a no-MCU logic lab): Blink, Breadboard LED circuit, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner.
+
+**Breadboard:** hole pitch is 20 units, the same as the DIP chips and modules, so chips straddle the centre gap and every library part lines up. Dropping or dragging a part near the board snaps its pins into the holes, a board carries the parts plugged into it, and the checker warns when a part has two pins in the same strip (shorted out). Parts with schematic-style or off-pitch pins (gates, scope, L298N) are not meant to be plugged in; use wires for those.
 
 **Editor:** fuzzy search by function, favorites, recents, Ctrl+K palette, undo/redo, auto-routed wires with manual bends (click empty space while wiring), net highlight, outline, inspector with live pin voltages, light/dark theme.
 
@@ -109,6 +112,7 @@ ProtoSim IoT implementation of that API (`esp32/`). It is a *behavioural* model,
 ```
 src/model.ts        types, geometry, wire router
 src/parts.tsx       part library (add a part = add one entry)
+src/breadboard.ts   breadboard strips, plug-in detection, snap-to-hole
 src/netlist.ts      nets + electrical rule check
 src/sim/engine.ts   avr8js + net solver + one behaviour model per part
 src/sim/runtime.ts  run loop + live state

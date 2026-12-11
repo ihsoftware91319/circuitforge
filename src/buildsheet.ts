@@ -7,7 +7,7 @@ import { PARTS } from './parts';
 import { buildNets, runErc, type Problem } from './netlist';
 
 /** parts that exist only in the simulator (power symbols, virtual instruments, logic tools) */
-const VIRTUAL = new Set(['gnd', 'vcc', 'vcc33']);
+const VIRTUAL = new Set(['gnd', 'vcc', 'vcc33', 'breadboard']);
 const isVirtual = (type: string) => VIRTUAL.has(type) || ['Logic tools', 'Instruments'].includes(PARTS[type]?.category ?? '');
 
 export interface BomLine { qty: number; part: string; value: string; refs: string[] }

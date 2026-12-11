@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PARTS } from '../parts';
 import { buildNets } from '../netlist';
+import { magnet, pluggedInto } from '../breadboard';
 import { pinDir, pinKey, pinWorld, partBox, routeWire, snap, toLocal, type Dir, type PartLive, type PinRef, type Pt } from '../model';
 import { useStore } from '../store';
 import { press, useLive } from '../sim/runtime';
 
-interface PinGeo { ref: PinRef; key: string; pt: Pt; dir: Dir; name: string; partRef: string }
+interface PinGeo { ref: PinRef; key: string; pt: Pt; dir: Dir; name: string; partRef: string; fine: boolean }
 
 export function Canvas() {
   const project = useStore(s => s.project);
   const selection = useStore(s => s.selection);
   const view = useStore(s => s.view);
-  const { select, setView, setCanvasSize, movePart, checkpoint, addWire, addPart, setProps } = useStore.getState();
+  const { select, setView, setCanvasSize, movePart, moveParts, checkpoint, addWire, addPart, setProps } = useStore.getState();
   const status = useLive(s => s.status);
   const snapShot = useLive(s => s.snap);
   const pressed = useLive(s => s.pressed);
@@ -60,17 +61,20 @@ export function Canvas() {
 
   const { netOf } = useMemo(() => buildNets(project), [project]);
 
+  /** breadboards go underneath everything else, so parts sit on top of them and win clicks on their own pins */
+  const ordered = useMemo(() => [...project.parts].sort((a, b) => Number(!!PARTS[b.type].holes) - Number(!!PARTS[a.type].holes)), [project.parts]);
+
   const geo = useMemo(() => {
     const m = new Map<string, PinGeo>();
-    for (const p of project.parts) {
+    for (const p of ordered) {
       const def = PARTS[p.type];
       for (const pn of def.pins) {
         const key = `${p.id}.${pn.id}`;
-        m.set(key, { ref: { part: p.id, pin: pn.id }, key, pt: pinWorld(p, def, pn), dir: pinDir(def, pn, p.rot), name: pn.name, partRef: p.ref });
+        m.set(key, { ref: { part: p.id, pin: pn.id }, key, pt: pinWorld(p, def, pn), dir: pinDir(def, pn, p.rot), name: pn.name, partRef: p.ref, fine: !!def.holes });
       }
     }
     return m;
-  }, [project.parts]);
+  }, [ordered]);
 
   // ---- size observer
   useEffect(() => {
@@ -127,11 +131,16 @@ export function Canvas() {
     }
     select({ kind: 'part', id });
     const w0 = toWorld(e), ox = p.x - w0.x, oy = p.y - w0.y;
+    // a breadboard carries the parts plugged into it
+    const carried = def.holes ? pluggedInto(project, id).map(pid => { const q = project.parts.find(x => x.id === pid)!; return { id: pid, dx: q.x - p.x, dy: q.y - p.y }; }) : [];
     let started = false;
     track(ev => {
       const w = toWorld(ev);
       if (!started) { started = true; checkpoint(); }
-      movePart(id, w.x + ox, w.y + oy);
+      // parts dropped near a breadboard snap their pins into the holes
+      const t = def.holes ? { x: snap(w.x + ox), y: snap(w.y + oy) } : magnet(useStore.getState().project, p.type, p.rot, w.x + ox, w.y + oy);
+      if (carried.length) moveParts([{ id, x: t.x, y: t.y }, ...carried.map(c => ({ id: c.id, x: t.x + c.dx, y: t.y + c.dy }))]);
+      else movePart(id, t.x, t.y);
     });
   };
 
@@ -154,7 +163,8 @@ export function Canvas() {
     if (!type || !PARTS[type]) return;
     e.preventDefault();
     const w = toWorld(e), def = PARTS[type];
-    addPart(type, w.x - def.w / 2, w.y - def.h / 2);
+    const t = magnet(project, type, 0, w.x - def.w / 2, w.y - def.h / 2);
+    addPart(type, t.x, t.y);
   };
 
   // ---- wire geometry
@@ -194,7 +204,7 @@ export function Canvas() {
       <rect width="100%" height="100%" fill="url(#grid)" />
       <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
         {/* parts */}
-        {project.parts.map(p => {
+        {ordered.map(p => {
           const def = PARTS[p.type];
           const box = partBox(p, def);
           const sel = selection?.kind === 'part' && selection.id === p.id;
@@ -261,8 +271,8 @@ export function Canvas() {
               onPointerEnter={() => { setHoverNet(netOf.get(g.key) ?? null); setHoverPin(g.key); }}
               onPointerLeave={() => { setHoverNet(null); setHoverPin(null); }}
               style={{ cursor: 'crosshair' }}>
-              <circle cx={g.pt.x} cy={g.pt.y} r={coarse ? 11 : 8} fill="transparent" />
-              <circle cx={g.pt.x} cy={g.pt.y} r={hot ? 4.5 : 3.2} className={`pin ${connected ? 'on' : ''} ${hot ? 'hot' : ''}`} />
+              <circle cx={g.pt.x} cy={g.pt.y} r={g.fine ? (coarse ? 9 : 6.5) : coarse ? 11 : 8} fill="transparent" />
+              {(!g.fine || connected || hot) && <circle cx={g.pt.x} cy={g.pt.y} r={hot ? 4.5 : g.fine ? 2.6 : 3.2} className={`pin ${connected ? 'on' : ''} ${hot ? 'hot' : ''}`} />}
               {hoverPin === g.key && (
                 <g pointerEvents="none">
                   <rect x={g.pt.x + 8} y={g.pt.y - 22} rx={3} width={(g.partRef.length + g.name.length) * 5.6 + (running && v !== undefined ? 40 : 14)} height={16} className="tip" />

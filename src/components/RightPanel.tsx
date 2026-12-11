@@ -82,8 +82,9 @@ export function Inspector() {
         <button className="btn" onClick={duplicateSelected}>⧉ Duplicate</button>
         <button className="btn danger" onClick={deleteSelected}>🗑 Delete</button>
       </div>
-      <div className="insp-h sm">Pins</div>
-      <table className="pins">
+      {def.holes && <p className="muted">Push parts into the holes to connect them. Holes a–e / f–j of a column and each rail are joined inside the board.</p>}
+      {!def.holes && <div className="insp-h sm">Pins</div>}
+      {!def.holes && <table className="pins">
         <tbody>
           {def.pins.map(pn => {
             const wired = project.wires.filter(w => pinKey(w.a) === `${part.id}.${pn.id}` || pinKey(w.b) === `${part.id}.${pn.id}`).length;
@@ -96,7 +97,7 @@ export function Inspector() {
             );
           })}
         </tbody>
-      </table>
+      </table>}
     </div>
   );
 }

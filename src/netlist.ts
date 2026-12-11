@@ -1,5 +1,6 @@
 import { PARTS } from './parts';
 import { pinKey, type Project } from './model';
+import { plugLinks, shortedInStrip, staticLinks } from './breadboard';
 
 export interface Problem {
   id: string;
@@ -24,6 +25,11 @@ export function buildNets(project: Project) {
     const a = pinKey(w.a), b = pinKey(w.b);
     if (parent.has(a) && parent.has(b)) parent.set(find(a), find(b));
   }
+  // breadboards: strips inside the board, and parts plugged into its holes
+  for (const [x, y] of staticLinks(project)) {
+    const a = pinKey(x), b = pinKey(y);
+    if (parent.has(a) && parent.has(b)) parent.set(find(a), find(b));
+  }
   const netOf = new Map<string, string>();
   const members = new Map<string, string[]>();
   for (const k of parent.keys()) {
@@ -46,6 +52,12 @@ export function runErc(project: Project): Problem[] {
   const isMcuIo = (k: string) => { const d = defOf(k); return !!d?.board && /^[DA]\d+$/.test(pinOf(k)); };
   const wired = new Set<string>();
   for (const w of project.wires) { wired.add(pinKey(w.a)); wired.add(pinKey(w.b)); }
+  for (const [a] of plugLinks(project)) wired.add(pinKey(a));   // plugged into a breadboard hole counts as connected
+  for (const s of shortedInStrip(project)) {
+    const p = byId.get(s.part)!, d = PARTS[p.type];
+    const nm = (id: string) => d.pins.find(q => q.id === id)?.name ?? id;
+    out.push({ id: `strip-${s.part}`, severity: 'warning', message: `${p.ref}: pins ${nm(s.a)} and ${nm(s.b)} are in the same breadboard strip, so the part is shorted out. Rotate it (R) or move one pin to another column.`, partId: s.part });
+  }
 
   for (const [net, mem] of members) {
     if (mem.some(isSupply) && mem.some(isGnd)) out.push({ id: `short-${net}`, severity: 'error', message: 'A supply pin is wired directly to GND (short circuit).', partId: mem[0].split('.')[0] });
@@ -82,7 +94,7 @@ export function runErc(project: Project): Problem[] {
       const pm = members.get(netOf.get(`${p.id}.p`)!)!;
       if (pm.some(isMcuIo)) out.push({ id: `motor-${p.id}`, severity: 'warning', message: `${p.ref} is driven straight from a GPIO pin – real pins can't supply a motor. Use a transistor or driver.`, partId: p.id });
     }
-    if (!def.board) {
+    if (!def.board && !def.holes) {
       const opt = new Set(def.optional ?? []);
       const floating = def.pins.filter(pn => !opt.has(pn.id) && !wired.has(`${p.id}.${pn.id}`));
       if (floating.length) out.push({ id: `float-${p.id}`, severity: def.sim ? 'warning' : 'info', message: `${p.ref}: ${floating.length === 1 ? 'pin' : 'pins'} ${floating.map(f => f.name).join(', ')} not connected.`, partId: p.id });
@@ -137,7 +149,7 @@ export function hardwareChecks(project: Project, netOf: Map<string, string>, mem
       // 2. a part powered from 5 V whose signal pin drives this GPIO
       for (const m of mem) {
         const part = partOf(m), d = defOf(m);
-        if (!part || !d || d.board || m === k || POWER_IN.test(pinName(m)) || isGnd(m)) continue;
+        if (!part || !d || d.board || d.holes || m === k || POWER_IN.test(pinName(m)) || isGnd(m)) continue;
         if (['resistor', 'pot', 'slidepot', 'led', 'rgbled', 'diode', 'button', 'switch', 'tilt', 'dip4', 'keypad', 'spdt', 'probe', 'voltmeter', 'scope', 'npn', 'pnp', 'nmos', 'servo'].includes(d.type)) continue;
         const vin = d.pins.find(q => POWER_IN.test(q.name) || q.id === 'VCC' || q.id === 'VDD');
         if (!vin) continue;

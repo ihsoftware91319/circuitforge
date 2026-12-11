@@ -83,6 +83,47 @@ function drawUno({ w, h }: DrawCtx): ReactNode {
 }
 const AVR_BOARD = { mcu: 'atmega328p' as const };
 
+// ---------------------------------------------------------------- breadboard
+// 30 columns x (a-e | f-j) plus four power rails, on the same 20-unit pitch as every DIP chip and module in the library.
+// Holes in one column half (a-e or f-j) are connected; each rail row is one net. A part whose pins sit in the holes is wired in.
+const BB_COLS = 30, BB_X0 = 40, BB_TOP = ['a', 'b', 'c', 'd', 'e'], BB_BOT = ['f', 'g', 'h', 'i', 'j'];
+const BB_Y_TOP = 100, BB_Y_BOT = 240;
+const BB_RAILS: { id: string; label: string; y: number; color: string; line: number }[] = [
+  { id: 'tp', label: 'T+', y: 20, color: '#d64545', line: 10 }, { id: 'tn', label: 'T−', y: 40, color: '#3b78d8', line: 50 },
+  { id: 'bp', label: 'B+', y: 380, color: '#d64545', line: 370 }, { id: 'bn', label: 'B−', y: 400, color: '#3b78d8', line: 410 },
+];
+/** rail holes come in groups of five with a gap between groups */
+const railCols = Array.from({ length: BB_COLS }, (_, c) => c).filter(c => c % 6 !== 5);
+const bbPins: PinDef[] = [];
+for (let c = 1; c <= BB_COLS; c++) {
+  const x = BB_X0 + (c - 1) * 20;
+  BB_TOP.forEach((r, i) => bbPins.push({ id: `${r}${c}`, name: `${r}${c}`, x, y: BB_Y_TOP + i * 20, kind: 'passive', net: `t${c}` }));
+  BB_BOT.forEach((r, i) => bbPins.push({ id: `${r}${c}`, name: `${r}${c}`, x, y: BB_Y_BOT + i * 20, kind: 'passive', net: `b${c}` }));
+}
+for (const r of BB_RAILS) railCols.forEach((c, i) => bbPins.push({ id: `${r.id}${i + 1}`, name: `${r.label} ${i + 1}`, x: BB_X0 + c * 20, y: r.y, kind: 'passive', net: r.id }));
+
+function drawBreadboard({ w, h, pins }: DrawCtx): ReactNode {
+  const label = { fontSize: 7, fill: '#8d8672', fontFamily: MONO } as const;
+  return (
+    <g>
+      <rect width={w} height={h} rx={8} fill="#ebe7da" stroke="#b5ae95" strokeWidth={1.5} />
+      <rect x={10} y={200} width={w - 20} height={20} rx={3} fill="#d6d0bb" />
+      {BB_RAILS.map(r => <line key={r.id} x1={BB_X0 - 12} x2={w - BB_X0 + 12} y1={r.line} y2={r.line} stroke={r.color} strokeWidth={1.4} opacity={0.8} />)}
+      {BB_RAILS.map(r => <text key={`l${r.id}`} x={14} y={r.y + 3} {...label} fontWeight={700} fill={r.color}>{r.label.endsWith('+') ? '+' : '−'}</text>)}
+      {Array.from({ length: BB_COLS }, (_, i) => i + 1).filter(c => c === 1 || c % 5 === 0).map(c => (
+        <g key={c}>
+          <text x={BB_X0 + (c - 1) * 20} y={90} textAnchor="middle" {...label}>{c}</text>
+          <text x={BB_X0 + (c - 1) * 20} y={BB_Y_BOT + 100} textAnchor="middle" {...label}>{c}</text>
+        </g>
+      ))}
+      {[...BB_TOP.map((r, i) => [r, BB_Y_TOP + i * 20] as const), ...BB_BOT.map((r, i) => [r, BB_Y_BOT + i * 20] as const)].map(([r, y]) => (
+        <g key={r}><text x={22} y={y + 2.5} textAnchor="middle" {...label}>{r}</text><text x={w - 22} y={y + 2.5} textAnchor="middle" {...label}>{r}</text></g>
+      ))}
+      {pins.map(p => <rect key={p.id} x={p.x - 3.5} y={p.y - 3.5} width={7} height={7} rx={1} fill="#3b3a36" />)}
+    </g>
+  );
+}
+
 // ---------------------------------------------------------------- passives
 const BAND = ['#000', '#7b3f00', '#e11', '#f80', '#fd0', '#2a2', '#26f', '#a4f', '#888', '#fff'];
 function bands(ohms: number): string[] {
@@ -174,58 +215,35 @@ function drawNtc({ w, h }: DrawCtx): ReactNode {
 }
 
 // ---------------------------------------------------------------- semiconductors
-function drawBjt(pnp: boolean) {
-  return ({ w, h }: DrawCtx): ReactNode => (
-    <g stroke={STROKE} strokeWidth={1.6} fill="none">
-      <circle cx={22} cy={20} r={15} fill="var(--canvas)" />
-      <line x1={0} y1={20} x2={16} y2={20} />
-      <line x1={16} y1={10} x2={16} y2={30} strokeWidth={2.5} />
-      <line x1={16} y1={15} x2={30} y2={6} /><line x1={30} y1={6} x2={30} y2={0} />
-      <line x1={16} y1={25} x2={30} y2={34} /><line x1={30} y1={34} x2={30} y2={h} />
-      {pnp ? <path d="M19 23 l3 -5 l2 5 Z" fill={STROKE} /> : <path d="M27 32 l-6 -1 l3 -4 Z" fill={STROKE} />}
-      <text x={w - 2} y={10} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">C</text>
-      <text x={w - 2} y={36} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">E</text>
-    </g>
-  );
-}
-function drawMosfet({ w, h }: DrawCtx): ReactNode {
-  return (
-    <g stroke={STROKE} strokeWidth={1.6} fill="none">
-      <circle cx={22} cy={20} r={15} fill="var(--canvas)" />
-      <line x1={0} y1={20} x2={13} y2={20} /><line x1={13} y1={11} x2={13} y2={29} />
-      <line x1={17} y1={10} x2={17} y2={30} strokeDasharray="5 2.5" strokeWidth={2.2} />
-      <line x1={17} y1={12} x2={30} y2={12} /><line x1={30} y1={12} x2={30} y2={0} />
-      <line x1={17} y1={28} x2={30} y2={28} /><line x1={30} y1={28} x2={30} y2={h} />
-      <path d="M18 20 l5 -3 v6 Z" fill={STROKE} /><line x1={23} y1={20} x2={30} y2={20} /><line x1={30} y1={20} x2={30} y2={28} />
-      <text x={w - 2} y={10} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">D</text>
-      <text x={w - 2} y={36} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">S</text>
-    </g>
-  );
-}
-
-function drawPmos({ w, h }: DrawCtx): ReactNode {
-  return (
-    <g stroke={STROKE} strokeWidth={1.6} fill="none">
-      <circle cx={22} cy={20} r={15} fill="var(--canvas)" />
-      <line x1={0} y1={20} x2={13} y2={20} /><line x1={13} y1={11} x2={13} y2={29} />
-      <line x1={17} y1={10} x2={17} y2={30} strokeDasharray="5 2.5" strokeWidth={2.2} />
-      <line x1={17} y1={12} x2={30} y2={12} /><line x1={30} y1={12} x2={30} y2={0} />
-      <line x1={17} y1={28} x2={30} y2={28} /><line x1={30} y1={28} x2={30} y2={h} />
-      <path d="M23 20 l-5 -3 v6 Z" fill={STROKE} /><line x1={23} y1={20} x2={30} y2={20} /><line x1={30} y1={20} x2={30} y2={12} />
-      <text x={w - 2} y={10} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">S</text>
-      <text x={w - 2} y={36} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">D</text>
-    </g>
-  );
-}
+/** TO-92 transistor: three in-line legs on the 20-unit hole pitch, so it plugs straight into a breadboard */
+const drawTo92 = (tag: string) => ({ w, h }: DrawCtx): ReactNode => (
+  <g>
+    {[10, 30, 50].map(x => lead(x, 22, x, h))}
+    <path d="M8 24 A22 22 0 0 1 52 24 Z" fill="#26262c" stroke="#000" strokeWidth={1.2} />
+    <text x={w / 2} y={13} textAnchor="middle" fontSize={5.5} fill="#bbb" fontFamily={MONO}>{tag}</text>
+    {['E', 'B', 'C'].map((l, i) => <text key={l} x={10 + i * 20} y={21} textAnchor="middle" fontSize={6} fill="#e8e8e8" fontFamily={MONO}>{l}</text>)}
+  </g>
+);
+/** TO-220 MOSFET: metal tab, plastic body, three legs (G D S) on the hole pitch */
+const drawTo220 = (tag: string) => ({ w, h }: DrawCtx): ReactNode => (
+  <g>
+    {[10, 30, 50].map(x => lead(x, 24, x, h))}
+    <rect x={6} y={0} width={48} height={9} rx={1.5} fill="#aab1ba" stroke="#6b7480" />
+    <circle cx={w / 2} cy={4.5} r={2.2} fill="var(--canvas)" stroke="#6b7480" />
+    <rect x={6} y={9} width={48} height={15} fill="#26262c" stroke="#000" strokeWidth={1.2} />
+    <text x={w / 2} y={16} textAnchor="middle" fontSize={5.5} fill="#bbb" fontFamily={MONO}>{tag}</text>
+    {['G', 'D', 'S'].map((l, i) => <text key={l} x={10 + i * 20} y={22} textAnchor="middle" fontSize={6} fill="#e8e8e8" fontFamily={MONO}>{l}</text>)}
+  </g>
+);
 
 // ---------------------------------------------------------------- outputs
 function drawLamp({ live, w, h }: DrawCtx): ReactNode {
   const on = live.duty ?? 0;
   return (
     <g style={glow(on, '#ffd60a')}>
-      {lead(12, h - 14, 12, h)}{lead(w - 12, h - 14, w - 12, h)}
-      <circle cx={w / 2} cy={20} r={17} fill={on > 0.02 ? `rgba(255,214,10,${0.25 + 0.7 * on})` : 'rgba(210,222,235,.25)'} stroke="#8a8f98" strokeWidth={1.5} />
-      <path d={`M12 ${h - 14} V32 L16 18 L${w / 2} 32 L${w - 16} 18 L${w - 12} 32 V${h - 14}`} fill="none" stroke={on > 0.02 ? '#ff9500' : '#666'} strokeWidth={1.6} />
+      {lead(10, h - 24, 10, h)}{lead(w - 10, h - 24, w - 10, h)}
+      <circle cx={w / 2} cy={22} r={19} fill={on > 0.02 ? `rgba(255,214,10,${0.25 + 0.7 * on})` : 'rgba(210,222,235,.25)'} stroke="#8a8f98" strokeWidth={1.5} />
+      <path d={`M10 ${h - 24} V34 L15 20 L${w / 2} 34 L${w - 15} 20 L${w - 10} 34 V${h - 24}`} fill="none" stroke={on > 0.02 ? '#ff9500' : '#666'} strokeWidth={1.6} />
     </g>
   );
 }
@@ -703,7 +721,7 @@ const range = (key: string, label: string, min: number, max: number, unit = '', 
 const pct = (key: string, label: string) => range(key, label, 0, 100, '%');
 const pctLabel = (k: string) => (p: Record<string, any>) => `${Math.round(+p[k])}%`;
 
-const TOOLS = 'Logic tools', SENS = 'Sensors', ACT = 'Actuators', DISP = 'Displays', OUT = 'Output', IN = 'Input', PASS = 'Passive', SEMI = 'Semiconductors', LOGIC = 'Logic ICs', PWR = 'Power', INST = 'Instruments', BOARDS = 'Boards';
+const TOOLS = 'Logic tools', SENS = 'Sensors', ACT = 'Actuators', DISP = 'Displays', OUT = 'Output', IN = 'Input', PASS = 'Passive', SEMI = 'Semiconductors', LOGIC = 'Logic ICs', PWR = 'Power', INST = 'Instruments', BOARDS = 'Boards', PROTO = 'Prototyping';
 
 export const PART_LIST: PartDef[] = [
   // ------------------------------------------------ boards
@@ -761,6 +779,14 @@ export const PART_LIST: PartDef[] = [
       ...row(['VBUS', 'VSYS', 'GND5:GND', '3V3EN:3V3_EN', '3V3:3V3', 'VREF:VREF', 'GP28', 'AGND:AGND', 'GP27', 'GP26', 'RUN', 'GP22', 'GND6:GND', 'GP21', 'GP20', 'GP19', 'GP18', 'GND7:GND', 'GP17', 'GP16'], 100)],
     props: [], defaults: {}, draw: board('RASPBERRY PI PICO', '#1e7b34', 'RP2040'),
     board: { mcu: null, power: { '3V3': 3.3, VBUS: 5 }, gnd: ['GND1', 'GND2', 'GND3', 'GND4', 'GND5', 'GND6', 'GND7'] },
+  },
+
+  // ------------------------------------------------ prototyping
+  {
+    type: 'breadboard', name: 'Breadboard (30 columns)', prefix: 'BB', category: PROTO, sim: true, holes: true,
+    tags: ['protoboard', 'prototype', 'solderless', 'perfboard', 'strip', 'rails', 'jumper', 'prototyping'],
+    description: 'Solderless breadboard. Push a part so its pins sit in the holes and it is wired in: holes a–e (and f–j) of a column are connected, each power rail is one net. Chips straddle the centre gap. Click a hole to run a jumper wire.',
+    w: 660, h: 420, pins: bbPins, props: [], defaults: {}, draw: drawBreadboard,
   },
 
   // ------------------------------------------------ passive
@@ -853,36 +879,36 @@ export const PART_LIST: PartDef[] = [
     type: 'npn', name: 'NPN Transistor 2N2222', prefix: 'Q', category: SEMI, sim: true,
     tags: ['bjt', 'switch', 'driver', 'bc547', '2n3904', 'amplifier'],
     description: 'Switch model: C–E conducts when the base is ≥0.6 V above the emitter. Use a base resistor.',
-    w: 40, h: 40, pins: [pin('b', 'B', 0, 20), pin('c', 'C', 30, 0, 'passive'), pin('e', 'E', 30, 40, 'passive')],
-    props: [], defaults: {}, draw: drawBjt(false),
+    w: 60, h: 40, pins: [pin('e', 'E', 10, 40, 'passive'), pin('b', 'B', 30, 40), pin('c', 'C', 50, 40, 'passive')],
+    props: [], defaults: {}, draw: drawTo92('2N2222'),
   },
   {
     type: 'pnp', name: 'PNP Transistor 2N2907', prefix: 'Q', category: SEMI, sim: true,
     tags: ['bjt', 'switch', 'high side', 'bc557', '2n3906'],
     description: 'Switch model: E–C conducts when the base is ≥0.6 V below the emitter.',
-    w: 40, h: 40, pins: [pin('b', 'B', 0, 20), pin('c', 'C', 30, 0, 'passive'), pin('e', 'E', 30, 40, 'passive')],
-    props: [], defaults: {}, draw: drawBjt(true),
+    w: 60, h: 40, pins: [pin('e', 'E', 10, 40, 'passive'), pin('b', 'B', 30, 40), pin('c', 'C', 50, 40, 'passive')],
+    props: [], defaults: {}, draw: drawTo92('2N2907'),
   },
   {
     type: 'nmos', name: 'N-MOSFET IRLZ44N', prefix: 'Q', category: SEMI, sim: true,
     tags: ['mosfet', 'transistor', 'fet', 'logic level', 'switch', 'irf520', '2n7000', 'power'],
     description: 'Switch model: D–S conducts when the gate is ≥2 V above the source.',
-    w: 40, h: 40, pins: [pin('g', 'G', 0, 20), pin('d', 'D', 30, 0, 'passive'), pin('s', 'S', 30, 40, 'passive')],
-    props: [], defaults: {}, draw: drawMosfet,
+    w: 60, h: 40, pins: [pin('g', 'G', 10, 40), pin('d', 'D', 30, 40, 'passive'), pin('s', 'S', 50, 40, 'passive')],
+    props: [], defaults: {}, draw: drawTo220('IRLZ44N'),
   },
   {
     type: 'pmos', name: 'P-MOSFET IRF9540', prefix: 'Q', category: SEMI, sim: true,
     tags: ['mosfet', 'transistor', 'fet', 'high side', 'switch', 'p-channel', 'irf4905', 'load switch'],
-    description: 'Switch model: S–D conducts when the gate is ≥2 V below the source. Source goes to the supply (high-side switch).',
-    w: 40, h: 40, pins: [pin('g', 'G', 0, 20), pin('s', 'S', 30, 0, 'passive'), pin('d', 'D', 30, 40, 'passive')],
-    props: [], defaults: {}, draw: drawPmos,
+    description: 'Switch model: S–D conducts when the gate is ≥2 V below the source. Source goes to the supply (high-side switch). Legs left to right: G, D, S.',
+    w: 60, h: 40, pins: [pin('g', 'G', 10, 40), pin('d', 'D', 30, 40, 'passive'), pin('s', 'S', 50, 40, 'passive')],
+    props: [], defaults: {}, draw: drawTo220('IRF9540'),
   },
   {
     type: 'pc817', name: 'Optocoupler PC817', prefix: 'U', category: SEMI, sim: true,
     tags: ['opto', 'optoisolator', 'isolation', 'galvanic', '4n25', 'photocoupler', 'ac817'],
     description: 'Input LED (lights at ≥1.2 V, use a resistor) switches the output transistor: C–E conducts while the LED is on.',
-    w: 80, h: 50, pins: [pin('a', 'A', 0, 15, 'passive'), pin('k', 'K', 0, 35, 'passive'), pin('c', 'C', 80, 15, 'passive'), pin('e', 'E', 80, 35, 'passive')],
-    props: [], defaults: {}, draw: module('PC817', '#2d3748', 'Optocoupler'),
+    w: 40, h: 60, pins: [pin('a', 'A', 10, 0, 'passive'), pin('k', 'K', 30, 0, 'passive'), pin('c', 'C', 10, 60, 'passive'), pin('e', 'E', 30, 60, 'passive')],
+    props: [], defaults: {}, draw: module('PC817', '#2d3748', 'Opto'),
   },
 
   // ------------------------------------------------ output
@@ -912,7 +938,7 @@ export const PART_LIST: PartDef[] = [
     type: 'lamp', name: 'Lamp', prefix: 'LP', category: OUT, sim: true,
     tags: ['bulb', 'incandescent', 'light', 'filament', 'indicator', 'load'],
     description: 'Incandescent bulb, either polarity. Glows from ≈60 % of its rated voltage, brightness follows the voltage / PWM. Drive it from a transistor or relay, not a GPIO pin.',
-    w: 40, h: 50, pins: [pin('a', '1', 12, 50, 'passive'), pin('b', '2', 28, 50, 'passive')],
+    w: 40, h: 60, pins: [pin('a', '1', 10, 60, 'passive'), pin('b', '2', 30, 60, 'passive')],
     props: [{ key: 'rating', label: 'Rated voltage', type: 'select', options: ['5', '9', '12'] }], defaults: { rating: '5' }, label: p => `${p.rating} V`, draw: drawLamp,
   },
 
@@ -943,7 +969,7 @@ export const PART_LIST: PartDef[] = [
     type: 'bargraph', name: 'LED Bar Graph (10)', prefix: 'DS', category: DISP, sim: true,
     tags: ['bar', 'level meter', 'vu', 'led array'],
     description: '10 LEDs, separate anodes A1–A10 and a common cathode K.',
-    w: 200, h: 60, pins: [...row(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10'], 0), pin('k', 'K', 100, 60, 'gnd')],
+    w: 200, h: 60, pins: [...row(['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10'], 0), pin('k', 'K', 110, 60, 'gnd')],
     optional: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10'], props: [], defaults: {}, draw: drawBar,
   },
   {
@@ -1157,7 +1183,7 @@ export const PART_LIST: PartDef[] = [
     type: 'servo', name: 'Servo Motor SG90', prefix: 'M', category: ACT, sim: true,
     tags: ['motor', 'sg90', 'pwm', 'actuator', 'arm', 'angle', 'mg996r'],
     description: 'Reads the SIG pulse width (0.5–2.5 ms → 0–180°).',
-    w: 80, h: 60, pins: row(['GND', 'VCC:V+', 'SIG'], 60, 10, 30), props: [], defaults: {}, draw: drawServo,
+    w: 80, h: 60, pins: row(['GND', 'VCC:V+', 'SIG'], 60, 10, 20), props: [], defaults: {}, draw: drawServo,
   },
   {
     type: 'dcmotor', name: 'DC Motor', prefix: 'M', category: ACT, sim: true,
@@ -1313,15 +1339,15 @@ export const PART_LIST: PartDef[] = [
     type: 'reg7805', name: 'Regulator 7805 (5 V)', prefix: 'U', category: PWR, sim: true,
     tags: ['voltage regulator', 'lm7805', 'l7805', 'linear', 'ldo', 'supply', '5v', 'power'],
     description: 'Fixed +5 V linear regulator. OUT = 5 V once IN is ≥7 V above GND (≈2 V dropout). Add 0.33 µF / 0.1 µF capacitors on real hardware.',
-    w: 60, h: 50, pins: [pin('IN', 'IN', 10, 50, 'power'), pin('GND', 'GND', 30, 50, 'gnd'), pin('OUT', 'OUT', 50, 50, 'power')],
-    props: [], defaults: {}, draw: module('7805', '#2b2b30', '+5 V regulator', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
+    w: 60, h: 40, pins: [pin('IN', 'IN', 10, 40, 'power'), pin('GND', 'GND', 30, 40, 'gnd'), pin('OUT', 'OUT', 50, 40, 'power')],
+    props: [], defaults: {}, draw: module('7805', '#2b2b30', '5 V', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
   },
   {
     type: 'ams1117', name: 'Regulator AMS1117 (3.3 V)', prefix: 'U', category: PWR, sim: true,
     tags: ['voltage regulator', 'ldo', 'lm1117', '3v3', '3.3v', 'linear', 'supply', 'power'],
     description: 'Fixed +3.3 V low-dropout regulator. OUT = 3.3 V once IN is ≥4.4 V above GND (≈1.1 V dropout).',
-    w: 60, h: 50, pins: [pin('IN', 'IN', 10, 50, 'power'), pin('GND', 'GND', 30, 50, 'gnd'), pin('OUT', 'OUT', 50, 50, 'power')],
-    props: [], defaults: {}, draw: module('AMS1117', '#1f4d3a', '+3.3 V LDO', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
+    w: 60, h: 40, pins: [pin('IN', 'IN', 10, 40, 'power'), pin('GND', 'GND', 30, 40, 'gnd'), pin('OUT', 'OUT', 50, 40, 'power')],
+    props: [], defaults: {}, draw: module('AMS1117', '#1f4d3a', '3.3 V', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
   },
 
   // ------------------------------------------------ instruments

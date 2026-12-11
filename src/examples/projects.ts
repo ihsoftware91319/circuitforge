@@ -147,6 +147,14 @@ export const EXAMPLES: ExampleInfo[] = [
     ], [['uno.D9', 'r1.a'], ['r1.b', 'q1.b'], ['q1.e', 'uno.GND3'], ['q1.c', 'm1.n'], ['m1.p', 'v1.v']], s, h),
   },
   {
+    id: 'breadboard', title: 'Breadboard: LED circuit', blurb: 'Parts plugged into the holes are wired through the column strips; two jumpers bring 5 V and GND to the rails. Drag a part and its pins snap into the holes.',
+    make: (s, h) => build('Breadboard: LED circuit', [
+      ['bb1', 'breadboard', 60, 120], ['v1', 'vcc', 90, 60], ['g1', 'gnd', 20, 150],
+      ['r1', 'resistor', 140, 210, 0, { ohms: 330 }], ['led1', 'led', 220, 210, 270, { color: 'green' }],
+    ], [['v1.v', 'bb1.tp1'], ['g1.g', 'bb1.tn1'], ['bb1.c3', 'bb1.tp3'], ['bb1.c9', 'bb1.tn3']],
+    s || '// This circuit has no microcontroller – it is a breadboard exercise.\n// Add an Arduino Uno or Nano to the canvas to write code for it.\n', h),
+  },
+  {
     id: 'logiclab', title: 'Logic lab (no MCU)', blurb: 'Logic States → AND gate → LED, and a clock divided by a D flip-flop on the oscilloscope. Click the 0/1 boxes.',
     make: (s, h) => build('Logic lab', [
       ['ls1', 'logicstate', 60, 60], ['ls2', 'logicstate', 60, 120], ['and1', 'and', 160, 90], ['r1', 'resistor', 240, 100], ['led1', 'led', 310, 120, 0, { color: 'green' }], ['g1', 'gnd', 310, 200],

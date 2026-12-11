@@ -4,6 +4,7 @@ import {
   AVRADC, adcConfig, PinState, AVRTWI, twiConfig, type TWIEventHandler,
 } from 'avr8js';
 import { PARTS } from '../parts';
+import { staticLinks } from '../breadboard';
 import { Esp32Runtime, decodeWasm } from './esp32';
 import { MqttBroker } from './mqtt';
 import type { PartInst, PartLive, Project } from '../model';
@@ -1076,6 +1077,10 @@ export class Simulator {
     const find = (x: number) => { while (this.base[x] !== x) { this.base[x] = this.base[this.base[x]]; x = this.base[x]; } return x; };
     for (const w of project.wires) {
       const a = this.pinIndex.get(`${w.a.part}.${w.a.pin}`), b = this.pinIndex.get(`${w.b.part}.${w.b.pin}`);
+      if (a !== undefined && b !== undefined) this.base[find(a)] = find(b);
+    }
+    for (const [x, y] of staticLinks(project)) {   // breadboard strips and parts plugged into holes
+      const a = this.pinIndex.get(`${x.part}.${x.pin}`), b = this.pinIndex.get(`${y.part}.${y.pin}`);
       if (a !== undefined && b !== undefined) this.base[find(a)] = find(b);
     }
 

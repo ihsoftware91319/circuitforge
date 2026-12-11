@@ -65,6 +65,7 @@ interface State {
   select(s: Selection): void;
   addPart(type: string, x?: number, y?: number): string;
   movePart(id: string, x: number, y: number): void;
+  moveParts(moves: { id: string; x: number; y: number }[]): void;
   rotateSelected(): void;
   deleteSelected(): void;
   duplicateSelected(): void;
@@ -142,6 +143,11 @@ export const useStore = create<State>((set, get) => ({
   movePart(id, x, y) {
     const { project } = get();
     set({ project: { ...project, parts: project.parts.map(p => (p.id === id ? { ...p, x: snap(x), y: snap(y) } : p)) } });
+  },
+  moveParts(moves) {
+    const { project } = get();
+    const at = new Map(moves.map(m => [m.id, m]));
+    set({ project: { ...project, parts: project.parts.map(p => { const m = at.get(p.id); return m ? { ...p, x: snap(m.x), y: snap(m.y) } : p; }) } });
   },
   rotateSelected() {
     const { selection, project } = get();
