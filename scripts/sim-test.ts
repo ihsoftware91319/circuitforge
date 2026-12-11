@@ -172,6 +172,52 @@ function circuit(parts: string[], wires: string[], hex = ''): Project {
   check('N-MOSFET drives a DC motor', (live(s, 'm').spin ?? 0) > 0.9, String(live(s, 'm').spin));
 }
 {
+  const volts = (type: string) => {
+    const p = circuit(['v:vcc', 'g:gnd', `d:${type}`, 'vm:voltmeter'], ['v.v-d.a', 'd.k-vm.p', 'vm.n-g.g']);
+    const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+    return live(s, 'vm').reading ?? '';
+  };
+  const si = volts('diode'), sc = volts('schottky');
+  check('Schottky diode drops ≈0.3 V (silicon ≈0.7 V)', si === '4.30 V' && sc === '4.70 V', `${si} / ${sc}`);
+}
+{
+  const spin = (gate: 'g.g' | 'v.v') => {
+    const p = circuit(['v:vcc', 'g:gnd', 'q:pmos', 'm:dcmotor'], ['v.v-q.s', `${gate}-q.g`, 'q.d-m.p', 'm.n-g.g']);
+    const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+    return live(s, 'm').spin ?? 0;
+  };
+  const on = spin('g.g'), off = spin('v.v');
+  check('P-MOSFET high-side switch: gate low = on, gate high = off', on > 0.9 && off < 0.1, `${on} / ${off}`);
+}
+{
+  const duty = (rating: string) => {
+    const p = circuit(['v:vcc', 'g:gnd', `l:lamp:rating=${rating}`], ['v.v-l.a', 'l.b-g.g']);
+    const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+    return live(s, 'l').duty ?? 0;
+  };
+  const a = duty('5'), b = duty('12');
+  check('Lamp glows at its rated voltage, stays dark far below it', a > 0.9 && b < 0.1, `${a.toFixed(2)} / ${b.toFixed(2)}`);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:switch:state=off', 'ri:resistor:ohms=330', 'oc:pc817', 'rp:resistor:ohms=10000', 'pr:probe'],
+    ['v.v-sw.a', 'sw.b-ri.a', 'ri.b-oc.a', 'oc.k-g.g', 'v.v-rp.a', 'rp.b-oc.c', 'oc.c-pr.in', 'oc.e-g.g']);
+  const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+  const off = live(s, 'pr').reading;
+  setProp(p, s, 'sw', { state: 'on' }); s.advance(20); s.advance(20);
+  const on = live(s, 'pr').reading;
+  check('PC817 optocoupler pulls its output low only while the input LED is on', off === 'H' && on === 'L', `${off} -> ${on}`);
+}
+{
+  const out = (reg: string, volts: string) => {
+    const p = circuit(['bt:battery:volts=' + volts, 'g:gnd', `u:${reg}`, 'vm:voltmeter'], ['bt.p-u.IN', 'bt.n-g.g', 'u.GND-g.g', 'u.OUT-vm.p', 'vm.n-g.g']);
+    const s = new Simulator(p, ''); s.advance(20); s.advance(20);
+    return live(s, 'vm').reading ?? '';
+  };
+  const a = out('reg7805', '9'), b = out('reg7805', '5'), c = out('ams1117', '5');
+  check('7805 gives 5 V from 9 V and drops out (IN − 2 V) from 5 V', a === '5.00 V' && b === '3.00 V', `${a} / ${b}`);
+  check('AMS1117 gives 3.3 V from 5 V', c === '3.30 V', c);
+}
+{
   const p = circuit(['v:vcc', 'g:gnd', 'sw:switch:state=on', 'k:relay', 'r:resistor', 'l:led'],
     ['v.v-k.VCC', 'g.g-k.GND', 'v.v-sw.a', 'sw.b-k.IN', 'v.v-k.COM', 'k.NO-r.a', 'r.b-l.a', 'l.k-g.g']);
   const s = new Simulator(p, ''); s.advance(20); s.advance(20);

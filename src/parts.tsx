@@ -135,12 +135,40 @@ function drawInductor({ w, h }: DrawCtx): ReactNode {
 function drawCrystal({ w, h }: DrawCtx): ReactNode {
   return <g>{lead(0, h / 2, w, h / 2)}<rect x={10} y={2} width={w - 20} height={h - 4} rx={8} fill="#c7ccd4" stroke="#7d848f" /></g>;
 }
-function drawDiode({ w, h }: DrawCtx): ReactNode {
+const drawDiodeBody = (body: string, band = '#ccc') => ({ w, h }: DrawCtx): ReactNode => (
+  <g>
+    {lead(0, h / 2, w, h / 2)}
+    <rect x={14} y={4} width={w - 28} height={h - 8} rx={3} fill={body} />
+    <rect x={w - 22} y={4} width={4} height={h - 8} fill={band} />
+  </g>
+);
+const drawDiode = drawDiodeBody('#222');
+function drawElcap({ w, h }: DrawCtx): ReactNode {
   return (
     <g>
       {lead(0, h / 2, w, h / 2)}
-      <rect x={14} y={4} width={w - 28} height={h - 8} rx={3} fill="#222" />
-      <rect x={w - 22} y={4} width={4} height={h - 8} fill="#ccc" />
+      <rect x={8} y={1} width={w - 16} height={h - 2} rx={3} fill="#1d3b6e" stroke="#0e2244" />
+      <rect x={w - 16} y={1} width={6} height={h - 2} fill="#cfd6df" />
+      <text x={14} y={h / 2 + 3} textAnchor="middle" fontSize={9} fontWeight={700} fill="#fff">+</text>
+    </g>
+  );
+}
+function drawFuse({ w, h }: DrawCtx): ReactNode {
+  return (
+    <g>
+      {lead(0, h / 2, w, h / 2)}
+      <rect x={10} y={3} width={w - 20} height={h - 6} rx={4} fill="rgba(190,225,255,.45)" stroke="#8aa0b5" />
+      <line x1={14} y1={h / 2} x2={w - 14} y2={h / 2} stroke="#555" strokeWidth={1.2} />
+      <rect x={8} y={3} width={5} height={h - 6} fill="#c9a227" /><rect x={w - 13} y={3} width={5} height={h - 6} fill="#c9a227" />
+    </g>
+  );
+}
+function drawNtc({ w, h }: DrawCtx): ReactNode {
+  return (
+    <g>
+      {lead(0, h / 2, w, h / 2)}
+      <rect x={12} y={2} width={w - 24} height={h - 4} rx={3} fill="#e9ecef" stroke="#6b7480" />
+      <polyline points={`${16},${h - 4} ${w / 2 - 2},${h - 4} ${w / 2 + 6},4 ${w - 16},4`} fill="none" stroke="#222" strokeWidth={1.4} />
     </g>
   );
 }
@@ -175,7 +203,32 @@ function drawMosfet({ w, h }: DrawCtx): ReactNode {
   );
 }
 
+function drawPmos({ w, h }: DrawCtx): ReactNode {
+  return (
+    <g stroke={STROKE} strokeWidth={1.6} fill="none">
+      <circle cx={22} cy={20} r={15} fill="var(--canvas)" />
+      <line x1={0} y1={20} x2={13} y2={20} /><line x1={13} y1={11} x2={13} y2={29} />
+      <line x1={17} y1={10} x2={17} y2={30} strokeDasharray="5 2.5" strokeWidth={2.2} />
+      <line x1={17} y1={12} x2={30} y2={12} /><line x1={30} y1={12} x2={30} y2={0} />
+      <line x1={17} y1={28} x2={30} y2={28} /><line x1={30} y1={28} x2={30} y2={h} />
+      <path d="M23 20 l-5 -3 v6 Z" fill={STROKE} /><line x1={23} y1={20} x2={30} y2={20} /><line x1={30} y1={20} x2={30} y2={12} />
+      <text x={w - 2} y={10} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">S</text>
+      <text x={w - 2} y={36} fontSize={6} fill={TEXT} stroke="none" textAnchor="end">D</text>
+    </g>
+  );
+}
+
 // ---------------------------------------------------------------- outputs
+function drawLamp({ live, w, h }: DrawCtx): ReactNode {
+  const on = live.duty ?? 0;
+  return (
+    <g style={glow(on, '#ffd60a')}>
+      {lead(12, h - 14, 12, h)}{lead(w - 12, h - 14, w - 12, h)}
+      <circle cx={w / 2} cy={20} r={17} fill={on > 0.02 ? `rgba(255,214,10,${0.25 + 0.7 * on})` : 'rgba(210,222,235,.25)'} stroke="#8a8f98" strokeWidth={1.5} />
+      <path d={`M12 ${h - 14} V32 L16 18 L${w / 2} 32 L${w - 16} 18 L${w - 12} 32 V${h - 14}`} fill="none" stroke={on > 0.02 ? '#ff9500' : '#666'} strokeWidth={1.6} />
+    </g>
+  );
+}
 const LED_COLORS: Record<string, string> = { red: '#ff3b30', green: '#34c759', blue: '#0a84ff', yellow: '#ffd60a', white: '#f2f2f7', orange: '#ff9500' };
 function drawLed({ props, live, w, h }: DrawCtx): ReactNode {
   const c = LED_COLORS[props.color] ?? LED_COLORS.red;
@@ -740,6 +793,42 @@ export const PART_LIST: PartDef[] = [
     props: [], defaults: {}, draw: drawDiode,
   },
   {
+    type: 'schottky', name: 'Schottky Diode 1N5819', prefix: 'D', category: PASS, sim: true,
+    tags: ['rectifier', 'low drop', 'flyback', 'protection', 'reverse polarity', 'sb140'],
+    description: 'Conducts anode → cathode only, with a low ≈0.3 V drop.',
+    w: 60, h: 20, pins: [pin('a', 'A', 0, 10, 'passive'), pin('k', 'K', 60, 10, 'passive')],
+    props: [], defaults: {}, draw: drawDiodeBody('#2b4a7a', '#e5e5e5'),
+  },
+  {
+    type: 'zener', name: 'Zener Diode', prefix: 'D', category: PASS, sim: false,
+    tags: ['voltage reference', 'regulator', 'clamp', '1n4733', 'breakdown', 'shunt'],
+    description: 'Drawing only – the reverse breakdown clamp needs the analog (SPICE) solver, planned.',
+    w: 60, h: 20, pins: [pin('a', 'A', 0, 10, 'passive'), pin('k', 'K', 60, 10, 'passive')],
+    props: [{ key: 'volts', label: 'Zener voltage', type: 'select', options: ['3.3', '5.1', '6.2', '9.1', '12'] }], defaults: { volts: '5.1' },
+    label: p => `${p.volts} V`, draw: drawDiodeBody('#8a3a2e', '#222'),
+  },
+  {
+    type: 'elcap', name: 'Electrolytic Capacitor', prefix: 'C', category: PASS, sim: false,
+    tags: ['polarized', 'bulk', 'smoothing', 'filter', 'farad', 'cap', 'microfarad'],
+    description: 'Drawing only – polarized (long lead / + side to the higher voltage). Needs the analog solver, planned.',
+    w: 40, h: 20, pins: [pin('p', '+', 0, 10, 'passive'), pin('n', '−', 40, 10, 'passive')],
+    props: [{ key: 'farads', label: 'Capacitance', type: 'si', unit: 'F' }], defaults: { farads: 1e-4 }, label: p => formatSI(+p.farads, 'F'), draw: drawElcap,
+  },
+  {
+    type: 'fuse', name: 'Fuse', prefix: 'F', category: PASS, sim: false,
+    tags: ['protection', 'overcurrent', 'glass fuse', 'ptc', 'polyfuse', 'safety'],
+    description: 'Drawing only – current limiting is not modelled.',
+    w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
+    props: [{ key: 'amps', label: 'Rating', type: 'si', unit: 'A' }], defaults: { amps: 1 }, label: p => formatSI(+p.amps, 'A'), draw: drawFuse,
+  },
+  {
+    type: 'ntc', name: 'NTC Thermistor', prefix: 'RT', category: PASS, sim: false,
+    tags: ['temperature', 'thermistor', 'sensor', 'ntc', '10k', 'heat', 'resistance'],
+    description: 'Drawing only – its resistance-vs-temperature divider needs the analog solver, planned. Use the LM35 or DHT22 for temperature in the simulator today.',
+    w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
+    props: [{ key: 'ohms', label: 'R at 25 °C', type: 'si', unit: 'Ω' }], defaults: { ohms: 10000 }, label: p => formatSI(+p.ohms, 'Ω'), draw: drawNtc,
+  },
+  {
     type: 'capacitor', name: 'Capacitor', prefix: 'C', category: PASS, sim: false,
     tags: ['decoupling', 'filter', 'farad', 'cap', 'electrolytic', 'ceramic'],
     description: 'Drawing only – needs the analog (SPICE) solver, planned.',
@@ -781,6 +870,20 @@ export const PART_LIST: PartDef[] = [
     w: 40, h: 40, pins: [pin('g', 'G', 0, 20), pin('d', 'D', 30, 0, 'passive'), pin('s', 'S', 30, 40, 'passive')],
     props: [], defaults: {}, draw: drawMosfet,
   },
+  {
+    type: 'pmos', name: 'P-MOSFET IRF9540', prefix: 'Q', category: SEMI, sim: true,
+    tags: ['mosfet', 'transistor', 'fet', 'high side', 'switch', 'p-channel', 'irf4905', 'load switch'],
+    description: 'Switch model: S–D conducts when the gate is ≥2 V below the source. Source goes to the supply (high-side switch).',
+    w: 40, h: 40, pins: [pin('g', 'G', 0, 20), pin('s', 'S', 30, 0, 'passive'), pin('d', 'D', 30, 40, 'passive')],
+    props: [], defaults: {}, draw: drawPmos,
+  },
+  {
+    type: 'pc817', name: 'Optocoupler PC817', prefix: 'U', category: SEMI, sim: true,
+    tags: ['opto', 'optoisolator', 'isolation', 'galvanic', '4n25', 'photocoupler', 'ac817'],
+    description: 'Input LED (lights at ≥1.2 V, use a resistor) switches the output transistor: C–E conducts while the LED is on.',
+    w: 80, h: 50, pins: [pin('a', 'A', 0, 15, 'passive'), pin('k', 'K', 0, 35, 'passive'), pin('c', 'C', 80, 15, 'passive'), pin('e', 'E', 80, 35, 'passive')],
+    props: [], defaults: {}, draw: module('PC817', '#2d3748', 'Optocoupler'),
+  },
 
   // ------------------------------------------------ output
   {
@@ -804,6 +907,13 @@ export const PART_LIST: PartDef[] = [
     description: 'Plays sound in your browser: a steady tone on DC, or the pin\'s frequency when you toggle it (tone()).',
     w: 40, h: 40, pins: [pin('p', '+', 10, 40, 'passive'), pin('n', '−', 30, 40, 'passive')],
     props: [], defaults: {}, draw: drawBuzzer,
+  },
+  {
+    type: 'lamp', name: 'Lamp', prefix: 'LP', category: OUT, sim: true,
+    tags: ['bulb', 'incandescent', 'light', 'filament', 'indicator', 'load'],
+    description: 'Incandescent bulb, either polarity. Glows from ≈60 % of its rated voltage, brightness follows the voltage / PWM. Drive it from a transistor or relay, not a GPIO pin.',
+    w: 40, h: 50, pins: [pin('a', '1', 12, 50, 'passive'), pin('b', '2', 28, 50, 'passive')],
+    props: [{ key: 'rating', label: 'Rated voltage', type: 'select', options: ['5', '9', '12'] }], defaults: { rating: '5' }, label: p => `${p.rating} V`, draw: drawLamp,
   },
 
   // ------------------------------------------------ displays
@@ -1198,6 +1308,20 @@ export const PART_LIST: PartDef[] = [
     description: 'Ideal DC source between + and −. If − floats it is taken as 0 V.',
     w: 40, h: 60, pins: [pin('p', '+', 20, 0, 'power'), pin('n', '−', 20, 60, 'gnd')],
     props: [{ key: 'volts', label: 'Voltage', type: 'select', options: ['1.5', '3', '3.7', '5', '9', '12'] }], defaults: { volts: '9' }, draw: drawBattery,
+  },
+  {
+    type: 'reg7805', name: 'Regulator 7805 (5 V)', prefix: 'U', category: PWR, sim: true,
+    tags: ['voltage regulator', 'lm7805', 'l7805', 'linear', 'ldo', 'supply', '5v', 'power'],
+    description: 'Fixed +5 V linear regulator. OUT = 5 V once IN is ≥7 V above GND (≈2 V dropout). Add 0.33 µF / 0.1 µF capacitors on real hardware.',
+    w: 60, h: 50, pins: [pin('IN', 'IN', 10, 50, 'power'), pin('GND', 'GND', 30, 50, 'gnd'), pin('OUT', 'OUT', 50, 50, 'power')],
+    props: [], defaults: {}, draw: module('7805', '#2b2b30', '+5 V regulator', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
+  },
+  {
+    type: 'ams1117', name: 'Regulator AMS1117 (3.3 V)', prefix: 'U', category: PWR, sim: true,
+    tags: ['voltage regulator', 'ldo', 'lm1117', '3v3', '3.3v', 'linear', 'supply', 'power'],
+    description: 'Fixed +3.3 V low-dropout regulator. OUT = 3.3 V once IN is ≥4.4 V above GND (≈1.1 V dropout).',
+    w: 60, h: 50, pins: [pin('IN', 'IN', 10, 50, 'power'), pin('GND', 'GND', 30, 50, 'gnd'), pin('OUT', 'OUT', 50, 50, 'power')],
+    props: [], defaults: {}, draw: module('AMS1117', '#1f4d3a', '+3.3 V LDO', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
   },
 
   // ------------------------------------------------ instruments

@@ -23,21 +23,21 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 ## What's in it
 
-**78 parts in 13 categories** – 74 with simulation models, 4 drawing-only (marked *visual* in the library).
+**88 parts in 12 categories** – 80 with simulation models, 8 drawing-only (marked *visual* in the library).
 
 | Category | Parts (simulated unless marked) |
 |---|---|
 | Boards | Arduino Uno, Nano (incl. analog-only A6/A7), Pro Mini 5V, **ESP32 DevKit** (see below) · Raspberry Pi Pico *visual* |
-| Passive | Resistor, potentiometer, slide pot, diode · capacitor, inductor, crystal *visual* |
-| Semiconductors | NPN, PNP, N-MOSFET (switch models) |
-| Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), buzzer (plays audio, measures frequency) |
+| Passive | Resistor, potentiometer, slide pot, diode, Schottky diode · capacitor, electrolytic capacitor, inductor, crystal, Zener diode, fuse, NTC thermistor *visual* |
+| Semiconductors | NPN, PNP, N-MOSFET, P-MOSFET (switch models), PC817 optocoupler |
+| Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), lamp (5/9/12 V), buzzer (plays audio, measures frequency) |
 | Displays | OLED 128×64 SSD1306 (I²C), LCD 16×2 HD44780 (parallel 4/8-bit and I²C backpack), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix |
 | Input | Push button, slide switch, SPDT toggle, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
 | Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), BMP280 and MPU-6050 (I²C, real registers), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas, touch (TTP223), sound, flame, hall, rain |
 | Actuators | Servo (pulse width → angle), DC motor (speed/direction), stepper 28BYJ-48 + ULN2003, relay module, L298N dual H-bridge |
 | Logic ICs | AND, OR, NOT, NAND, NOR, XOR, XNOR, BUF, D and JK flip-flops, CD4017 decade counter, 74HC138 decoder, CD4511 BCD→7-segment, 74HC595 shift register |
 | Logic tools | Logic State (click to toggle 0/1), Logic Toggle (momentary), Clock generator (0.5 Hz – 10 kHz, duty) |
-| Power | GND, 5 V, 3.3 V, battery (1.5–12 V), adjustable DC source (0–30 V) |
+| Power | GND, 5 V, 3.3 V, battery (1.5–12 V), adjustable DC source (0–30 V), 7805 (5 V) and AMS1117 (3.3 V) regulators |
 | Instruments | 4-channel oscilloscope (live screen, frequency readout), voltmeter (PWM-averaged), logic probe (H/L/Z) |
 
 Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).

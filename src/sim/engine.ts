@@ -195,14 +195,32 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   },
   pot: b => potBehaviour(b),
   slidepot: b => potBehaviour(b),
-  diode: b => {
-    const A = b.pin('a'), K = b.pin('k');
-    return { id: b.part.id, type: 'diode', state: {}, prop(s) { if (s.p(A) >= 2 && s.p(K) < 2) { s.set(K, s.v(A) - 0.7, 2, s.pwm(A)); return true; } return false; } };
-  },
+  diode: b => diodeBehaviour(b, 0.7),
+  schottky: b => diodeBehaviour(b, 0.3),
 
   npn: b => transistor(b, 'c', 'e', s => s.v(b.pin('b')) - s.v(b.pin('e')) >= 0.6),
   pnp: b => transistor(b, 'e', 'c', s => s.v(b.pin('e')) - s.v(b.pin('b')) >= 0.6),
   nmos: b => transistor(b, 'd', 's', s => s.v(b.pin('g')) - s.v(b.pin('s')) >= 2),
+  pmos: b => transistor(b, 's', 'd', s => s.v(b.pin('s')) - s.v(b.pin('g')) >= 2),
+  /** PC817: the input LED (≥1.2 V forward) switches the output transistor's C–E path */
+  pc817: b => transistor(b, 'c', 'e', s => s.p(b.pin('a')) > 0 && s.p(b.pin('k')) > 0 && s.v(b.pin('a')) - s.v(b.pin('k')) >= 1.2),
+
+  reg7805: b => regulator(b, 5, 2),
+  ams1117: b => regulator(b, 3.3, 1.1),
+
+  lamp: b => {
+    const A = b.pin('a'), Bp = b.pin('b'), rating = parseFloat(b.props.rating) || 5;
+    const st = b.old?.avg ? b.old : { avg: new Avg(b.now) };
+    return {
+      id: b.part.id, type: 'lamp', state: st,
+      commit(s) {
+        const v = s.p(A) > 0 && s.p(Bp) > 0 ? Math.abs(s.v(A) - s.v(Bp)) : 0;
+        st.avg.set(v >= 0.6 * rating ? Math.min(1, v / rating) * ((s.pwm(A) ?? s.pwm(Bp))?.duty ?? 1) : 0, s.cycles);
+        return false;
+      },
+      live(c) { return { duty: st.avg.sample(c) }; },
+    };
+  },
 
   led: b => {
     const A = b.pin('a'), K = b.pin('k');
@@ -823,6 +841,23 @@ function potBehaviour(b: B): Inst {
   return {
     id: b.part.id, type: b.part.type, state: {},
     prop(s) { if (s.p(G) >= 2 && s.p(V) >= 2 && s.p(S) < 2) { s.set(S, s.v(G) + (s.v(V) - s.v(G)) * pos, 2); return true; } return false; },
+  };
+}
+/** one-way conduction anode → cathode with a fixed forward drop (silicon 0.7 V, Schottky 0.3 V) */
+function diodeBehaviour(b: B, drop: number): Inst {
+  const A = b.pin('a'), K = b.pin('k');
+  return { id: b.part.id, type: b.part.type, state: {}, prop(s) { if (s.p(A) >= 2 && s.p(K) < 2) { s.set(K, s.v(A) - drop, 2, s.pwm(A)); return true; } return false; } };
+}
+/** fixed linear regulator: OUT = min(vout, IN − dropout) while IN and GND are connected */
+function regulator(b: B, vout: number, dropout: number): Inst {
+  const I = b.pin('IN'), G = b.pin('GND'), O = b.pin('OUT');
+  return {
+    id: b.part.id, type: b.part.type, state: {},
+    drive(s) {
+      if (s.p(I) === 0 || s.p(G) === 0) return;
+      const out = Math.min(vout, s.v(I) - s.v(G) - dropout);
+      if (out > 0.5) s.drive(O, s.v(G) + out, 3);
+    },
   };
 }
 function transistor(b: B, x: string, y: string, cond: (s: Ctx) => boolean): Inst {
