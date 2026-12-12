@@ -383,6 +383,18 @@ const wire = (a: string, b: string, i: number) => { const [pa, na] = a.split('.'
   check('…and the scanner no longer finds it', s2.serial.includes('Done: 2 device(s)') && !s2.serial.includes('0x76'), JSON.stringify(s2.serial));
 }
 
+{
+  // DS3231 RTC + ADS1115 ADC, compiled once from scripts/fixtures/i2cparts.ino
+  const hex = readFileSync('scripts/fixtures/i2cparts.hex', 'utf8');
+  const p = circuit(['uno:uno', 'rtc:ds3231', 'adc:ads1115'], [
+    'uno.5V-rtc.VCC', 'uno.GND1-rtc.GND', 'uno.A4-rtc.SDA', 'uno.A5-rtc.SCL',
+    'uno.5V-adc.VCC', 'uno.GND1-adc.GND', 'uno.A4-adc.SDA', 'uno.A5-adc.SCL',
+  ], hex);
+  const s = new Simulator(p, hex); run(s, 3600);
+  check('DS3231 reports 12:00:00 and ticks to 12:00:03', /RTC 12:00:00/.test(s.serial) && /T 12:00:03/.test(s.serial), JSON.stringify(s.serial.split('\n').slice(0, 8)));
+  check('ADS1115 reads A0 = 1.65 V (13200) and A2 = 2.5 V (20000)', /A0=13200/.test(s.serial) && /A2=20000/.test(s.serial), s.serial.split('\n').slice(1, 4).join(' | '));
+}
+
 // ================================================================ logic tools, flip-flops, counters, drivers (no firmware)
 const reading = (s: Simulator, id: string) => s.snapshot().parts[id]?.reading;
 const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.advance(5); };
@@ -404,6 +416,27 @@ const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.a
   const rises = (pts: [number, number][]) => pts.filter((x, i) => i && x[1] >= 2.5 && pts[i - 1][1] < 2.5).length;
   check('Clock generator 10 Hz (scope reads ~10 Hz)', Math.abs(parseFloat(reading(s, 'sc') ?? '0') - 10) < 0.3, reading(s, 'sc'));
   check('D flip-flop divides the clock by 2', Math.abs(rises(tr[0]) - 2 * rises(tr[1])) <= 1 && rises(tr[1]) >= 4, `${rises(tr[0])} vs ${rises(tr[1])}`);
+}
+{
+  // amplitude -> scope Vpp; AC voltmeter reads the RMS of the PWM centroid
+  const p = circuit(['ck:clockgen:freq=10,amplitude=3', 'sc:scope:timebase=100'], ['ck.out-sc.A']);
+  const s = new Simulator(p, ''); idle(s, 1200);
+  const st = s.snapshot().parts['sc'].scope?.[0];
+  check('Clock generator amplitude 3 V -> scope Vpp 3.00 V', !!st && Math.abs(st.vpp - 3) < 0.05, String(st?.vpp));
+
+  const vm = (mode: string) => circuit(['ck:clockgen:freq=5000,duty=25,amplitude=4', 'g:gnd', `m:voltmeter:mode=${mode}`], ['ck.out-m.p', 'm.n-g.g']);
+  const d = new Simulator(vm('DC'), ''); idle(d, 300);
+  const a = new Simulator(vm('AC (RMS)'), ''); idle(a, 300);
+  check('Voltmeter DC reads 1.00 V (25 % of 4 V)', live(d, 'm').reading === '1.00 V', live(d, 'm').reading);
+  check('Voltmeter AC reads 1.73 V RMS', String(live(a, 'm').reading).startsWith('1.73 V~'), live(a, 'm').reading);
+}
+{
+  // 1.8 V at the probe: high for TTL (1.4 V), indeterminate for CMOS (2.5 V)
+  const mk = (threshold: string) => circuit(['ds:dcsource:volts=1.8', 'g:gnd', `pr:probe:threshold=${threshold}`],
+    ['ds.p-pr.in', 'ds.n-g.g']);
+  const cmos = new Simulator(mk('2.5'), ''); idle(cmos, 5);
+  const ttl = new Simulator(mk('1.4'), ''); idle(ttl, 5);
+  check('Probe logic family: 1.8 V is H for TTL, ? for CMOS', live(ttl, 'pr').reading === 'H' && live(cmos, 'pr').reading === '?', `${live(cmos, 'pr').reading} / ${live(ttl, 'pr').reading}`);
 }
 {
   const p = circuit(['ck:clockgen:freq=100', 'one:logicstate:state=1', 'ff:jkff', 'pr:probe'], ['ck.out-ff.CLK', 'one.out-ff.J', 'one.out-ff.K', 'ff.Q-pr.in']);

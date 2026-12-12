@@ -7,10 +7,11 @@ import { Inspector, Outline } from './components/RightPanel';
 import { FirmwarePanel } from './components/Firmware';
 import { BottomPanel } from './components/BottomPanel';
 import { CommandPalette } from './components/CommandPalette';
-import { EXAMPLE_LIST, useStore } from './store';
+import { useStore } from './store';
 import { pause, reset, run, setMuted, setSpeed, stop, useLive } from './sim/runtime';
 import { BuildSheetDialog } from './components/BuildSheet';
 import { NameDialog, ProjectsDialog, Toast, saveProject } from './components/Projects';
+import { ExamplesDialog } from './components/Examples';
 
 function Toolbar() {
   const status = useLive(s => s.status);
@@ -36,9 +37,9 @@ function Toolbar() {
       </button>
       <div className="group">
         {status !== 'running'
-          ? <button className="btn primary" onClick={run} title="Ctrl+Enter">▶ {status === 'paused' ? 'Resume' : 'Run'}</button>
-          : <button className="btn primary" onClick={pause} title="Ctrl+Enter">⏸ Pause</button>}
-        <button className="btn" disabled={status === 'stopped'} onClick={stop}>■ Stop</button>
+          ? <button className="btn primary" onClick={() => { setMenu(false); run(); }} title="Ctrl+Enter">▶ {status === 'paused' ? 'Resume' : 'Run'}</button>
+          : <button className="btn primary" onClick={() => { setMenu(false); pause(); }} title="Ctrl+Enter">⏸ Pause</button>}
+        <button className="btn" disabled={status === 'stopped'} onClick={() => { setMenu(false); stop(); }}>■ Stop</button>
         <button className="btn m-hide" disabled={status === 'stopped'} onClick={reset} title="Reboot the firmware">↺ Reset</button>
         <select className="m-hide" value={speed} onChange={e => setSpeed(+e.target.value)} title="Simulation speed">
           {[0.1, 0.25, 0.5, 1, 2, 4].map(x => <option key={x} value={x}>{x}×</option>)}
@@ -57,10 +58,7 @@ function Toolbar() {
       <button className="btn m-only menu-btn" onClick={() => setMenu(true)} aria-label="More actions">⋯</button>
       {menu && <MobileMenu close={() => setMenu(false)} />}
       <div className="group m-hide">
-        <select value="" onChange={e => { if (e.target.value) { stop(); st.loadExample(e.target.value); } }} title="Load an example project">
-          <option value="">Examples…</option>
-          {EXAMPLE_LIST.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
-        </select>
+        <button className="btn" onClick={() => st.setExamplesOpen(true)} title="Open an example project">📚 Examples</button>
         <button className="btn" onClick={() => st.setBuildSheetOpen(true)} title="Hardware readiness check, parts list and wiring list">🔧 Build</button>
         <button className="btn" onClick={() => saveProject()} title="Save (Ctrl+S)">💾 Save</button>
         <button className="btn" onClick={() => st.setProjectsOpen(true)} title="My projects (Ctrl+O)">📂 Projects</button>
@@ -101,10 +99,7 @@ function MobileMenu({ close }: { close: () => void }) {
             <select value={speed} onChange={e => setSpeed(+e.target.value)}>{[0.1, 0.25, 0.5, 1, 2, 4].map(x => <option key={x} value={x}>{x}×</option>)}</select>
           </label>
         </div>
-        <select className="mexamples" value="" onChange={e => { if (e.target.value) { close(); stop(); st.loadExample(e.target.value); st.setMobilePane('canvas'); } }}>
-          <option value="">📚 Open an example…</option>
-          {EXAMPLE_LIST.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
-        </select>
+        <button className="btn" onClick={act(() => st.setExamplesOpen(true))}>📚 Open an example…</button>
         <button className="btn" onClick={close}>Close</button>
       </div>
     </div>
@@ -212,6 +207,7 @@ export default function App() {
       <RightPanel />
       {mobile && <MobileNav />}
       <CommandPalette />
+      <ExamplesDialog />
       <ProjectsDialog />
       <NameDialog />
       <BuildSheetDialog />

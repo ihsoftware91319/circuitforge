@@ -43,6 +43,8 @@ interface State {
   /** the project object as last saved/opened – unsaved changes = project !== savedRef */
   savedRef: Project | null;
   projectsOpen: boolean;
+  examplesOpen: boolean;
+  setExamplesOpen(o: boolean): void;
   buildSheetOpen: boolean;
   /** phone layout: which full-screen pane is showing */
   mobilePane: 'canvas' | 'parts' | 'edit' | 'code' | 'monitor';
@@ -95,6 +97,8 @@ export const useStore = create<State>((set, get) => ({
   savedId: INITIAL_SAVED.id,
   savedRef: INITIAL_SAVED.clean ? INITIAL : null,
   projectsOpen: false,
+  examplesOpen: false,
+  setExamplesOpen(examplesOpen) { set({ examplesOpen }); },
   buildSheetOpen: false,
   mobilePane: 'canvas',
   nameDialog: null,

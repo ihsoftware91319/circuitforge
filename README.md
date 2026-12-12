@@ -23,7 +23,7 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 ## What's in it
 
-**89 parts in 13 categories** – 81 with simulation models, 8 drawing-only (marked *visual* in the library).
+**91 parts in 13 categories** – 83 with simulation models, 8 drawing-only (marked *visual* in the library).
 
 | Category | Parts (simulated unless marked) |
 |---|---|
@@ -34,16 +34,16 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 | Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), lamp (5/9/12 V), buzzer (plays audio, measures frequency) |
 | Displays | OLED 128×64 SSD1306 (I²C), LCD 16×2 HD44780 (parallel 4/8-bit and I²C backpack), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix |
 | Input | Push button, slide switch, SPDT toggle, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
-| Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), BMP280 and MPU-6050 (I²C, real registers), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas, touch (TTP223), sound, flame, hall, rain |
+| Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), BMP280, MPU-6050, DS3231 RTC and ADS1115 16-bit ADC (I²C, real registers), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas, touch (TTP223), sound, flame, hall, rain |
 | Actuators | Servo (pulse width → angle), DC motor (speed/direction), stepper 28BYJ-48 + ULN2003, relay module, L298N dual H-bridge |
 | Logic ICs | AND, OR, NOT, NAND, NOR, XOR, XNOR, BUF, D and JK flip-flops, CD4017 decade counter, 74HC138 decoder, CD4511 BCD→7-segment, 74HC595 shift register |
 | Logic tools | Logic State (click to toggle 0/1), Logic Toggle (momentary), Clock generator (0.5 Hz – 10 kHz, duty) |
 | Power | GND, 5 V, 3.3 V, battery (1.5–12 V), adjustable DC source (0–30 V), 7805 (5 V) and AMS1117 (3.3 V) regulators |
-| Instruments | 4-channel oscilloscope (live screen, frequency readout), voltmeter (PWM-averaged), logic probe (H/L/Z) |
+| Instruments | 4-channel oscilloscope (per-channel on/off, DC/AC coupling, volts/div; time/div; edge trigger; Vpp and frequency readouts), voltmeter (DC or true-RMS AC), logic probe (TTL/CMOS thresholds) |
 
 Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).
 
-**24 examples** (19 Arduino sketches, 3 ESP32 sketches, a no-MCU logic lab): Blink, Breadboard LED circuit, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner.
+**24 examples** (19 Arduino sketches, 3 ESP32 sketches and 2 no-MCU designs): Blink, Breadboard LED circuit, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner, ESP32 blink & fade, ESP32 Wi-Fi + MQTT, ESP32 + OLED + ADC and the Logic lab.
 
 **Breadboard:** hole pitch is 20 units, the same as the DIP chips and modules, so chips straddle the centre gap and every library part lines up. Dropping or dragging a part near the board snaps its pins into the holes, a board carries the parts plugged into it, and the checker warns when a part has two pins in the same strip (shorted out). Parts with schematic-style or off-pitch pins (gates, scope, L298N) are not meant to be plugged in; use wires for those.
 
@@ -124,7 +124,7 @@ arduino/            vendored Arduino AVR core + bundled libraries
 
 ## Roadmap (suggested order)
 
-1. More I²C/SPI parts: DS1307/DS3231 RTC, BME280, ADS1115, MAX7219, SPI TFT, SD card
+1. More I²C/SPI parts: BME280, MAX7219, SPI TFT, SD card
 2. Raspberry Pi Pico (rp2040js), then ESP32 (QEMU/Renode backend) with a Wi-Fi/MQTT mock
 3. WS2812 NeoPixels, IR receiver + remote, L298N motor driver
 4. ngspice-WASM for analog parts (RC filters, op-amps, real transistor curves)

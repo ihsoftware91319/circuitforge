@@ -615,34 +615,71 @@ function drawClock(c: DrawCtx): ReactNode {
   );
 }
 const SCOPE_COLORS = ['#ffd43b', '#4dabf7', '#ff6b6b', '#69db7c'];
+const SCOPE_CH = ['A', 'B', 'C', 'D'];
+const fmtHz = (hz: number) => (hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(hz < 10 ? 2 : 1)} Hz`);
 function drawScope(c: DrawCtx): ReactNode {
-  const sx = 26, sy = 14, sw = c.w - 36, sh = c.h - 34, lane = sh / 4;
+  const sx = 28, sy = 8, sw = c.w - 34, sh = c.h - 26, lane = sh / 4;
   const tr = c.live.traces ?? [];
+  const stats = c.live.scope ?? [];
+  const tb = parseFloat(c.props.timebase) || 10;
+  const trig = String(c.props.trigger ?? 'A');
   return (
     <g>
       <rect width={c.w} height={c.h} rx={6} fill="#3a3f47" stroke="#111" strokeWidth={1.5} />
       <rect x={sx} y={sy} width={sw} height={sh} fill="#071a12" stroke="#000" />
-      {Array.from({ length: 11 }, (_, i) => <line key={`v${i}`} x1={sx + (i * sw) / 10} y1={sy} x2={sx + (i * sw) / 10} y2={sy + sh} stroke="#14382a" strokeWidth={0.6} />)}
-      {Array.from({ length: 5 }, (_, i) => <line key={`h${i}`} x1={sx} y1={sy + i * lane} x2={sx + sw} y2={sy + i * lane} stroke="#1d4d39" strokeWidth={0.8} />)}
+      {SCOPE_CH.map((ch, i) => {
+        const y0 = sy + lane * i, mid = y0 + lane / 2;
+        return (
+          <g key={ch}>
+            {Array.from({ length: 5 }, (_, k) => <line key={k} x1={sx + (k * sw) / 4} y1={y0} x2={sx + (k * sw) / 4} y2={y0 + lane} stroke="#102e21" strokeWidth={0.5} />)}
+            <line x1={sx} y1={mid} x2={sx + sw} y2={mid} stroke="#14382a" strokeWidth={0.6} />
+            <line x1={sx} y1={i ? y0 : y0} x2={sx + sw} y2={y0} stroke="#1d4d39" strokeWidth={0.9} />
+          </g>
+        );
+      })}
       {tr.map((pts, ch) => {
+        const name = SCOPE_CH[ch];
+        if (c.props[`ch${name}`] === false) return null;
         if (!pts.length) return null;
-        const y = (v: number) => sy + lane * (ch + 1) - 2 - (Math.max(0, Math.min(5.5, v)) / 5.5) * (lane - 4);
+        const vdiv = parseFloat(c.props[`vdiv${name}`]) || 2;
+        const ac = c.props[`coup${name}`] === 'AC';
+        const y0 = sy + lane * ch, mid = y0 + lane / 2, bottom = y0 + lane - 2;
+        const pxPerV = (lane - 8) / (2.5 * vdiv);
+        const mean = stats[ch]?.mean ?? 0;
+        const y = (v: number) => {
+          const val = ac ? v - mean : v;
+          const py = ac ? mid - val * pxPerV : bottom - val * pxPerV;
+          return Math.max(y0 + 1.5, Math.min(y0 + lane - 1, py));
+        };
         // floating (unconnected) stretches are left blank instead of being drawn as 0 V
-        let d = '', prevOk = false, prevY = 0;
+        let d = '', prevOk = false;
         pts.forEach(([x, v]) => {
           const px = sx + x * sw;
           if (Number.isNaN(v)) { prevOk = false; return; }
           const py = y(v);
           d += prevOk ? ` H${px.toFixed(1)} V${py.toFixed(1)}` : ` M${px.toFixed(1)} ${py.toFixed(1)}`;
-          prevOk = true; prevY = py;
+          prevOk = true;
         });
-        void prevY;
-        return d ? <path key={ch} d={d} fill="none" stroke={SCOPE_COLORS[ch]} strokeWidth={1.3} /> : null;
+        return d ? <path key={ch} d={d} fill="none" stroke={SCOPE_COLORS[ch]} strokeWidth={1.4} /> : null;
       })}
-      {['A', 'B', 'C', 'D'].map((ch, i) => <text key={ch} x={14} y={sy + lane * i + lane / 2 + 3} textAnchor="middle" fontSize={8} fontWeight={700} fill={SCOPE_COLORS[i]}>{ch}</text>)}
-      <text x={sx} y={c.h - 7} fontSize={7.5} fill="#ced4da" fontFamily={MONO}>{c.props.timebase} ms/div · 0–5 V</text>
-      <text x={sx + sw} y={c.h - 7} textAnchor="end" fontSize={7.5} fill="#ffd43b" fontFamily={MONO}>{c.live.reading ? `A: ${c.live.reading}` : ''}</text>
-      <text x={8} y={c.h - 7} fontSize={6.5} fill="#adb5bd">GND</text>
+      {SCOPE_CH.map((ch, i) => {
+        const on = c.props[`ch${ch}`] !== false;
+        const y0 = sy + lane * i;
+        const vdiv = parseFloat(c.props[`vdiv${ch}`]) || 2;
+        const ac = c.props[`coup${ch}`] === 'AC';
+        const st = stats[i];
+        const info = on ? `${ac ? 'AC ' : ''}${vdiv} V/div${st && st.vpp > 0.01 ? ` · ${st.vpp.toFixed(2)} Vpp` : ''}${st && st.hz > 0 ? ` · ${fmtHz(st.hz)}` : ''}` : 'off';
+        return (
+          <g key={ch} opacity={on ? 1 : 0.4}>
+            <text x={sx + 4} y={y0 + lane / 2 + 2.5} fontSize={8} fontWeight={700} fill={SCOPE_COLORS[i]} fontFamily={MONO}>{ch}</text>
+            <text x={sx + sw - 3} y={y0 + lane - 3.5} textAnchor="end" fontSize={6.2} fill={on ? SCOPE_COLORS[i] : '#868e96'} fontFamily={MONO}>{info}</text>
+          </g>
+        );
+      })}
+      <text x={sx} y={c.h - 6} fontSize={7.5} fill="#ced4da" fontFamily={MONO}>{tb} ms/div</text>
+      <text x={sx + sw} y={c.h - 6} textAnchor="end" fontSize={7.5} fill="#adb5bd" fontFamily={MONO}>trig {trig}{trig === 'Auto' ? '' : ' ↑'}</text>
+      <text x={11} y={c.h - 6} fontSize={6.5} fill="#adb5bd">GND</text>
+      <text x={sx + sw / 2} y={c.h - 6} textAnchor="middle" fontSize={7} fill="#ffd43b" fontFamily={MONO}>{c.live.reading ?? ''}</text>
     </g>
   );
 }
@@ -1141,6 +1178,31 @@ export const PART_LIST: PartDef[] = [
     defaults: { ax: 0, ay: 0, az: 1, gx: 0, gy: 0, gz: 0, temp: 25, address: '0x68' },
     draw: module('MPU-6050', '#1565c0', 'GY-521', c => <rect x={c.w / 2 - 9} y={c.h - 24} width={18} height={12} rx={1} fill="#111" />),
   },
+  {
+    type: 'ds3231', name: 'DS3231 RTC', prefix: 'RTC', category: SENS, sim: true, i2c: true,
+    tags: ['rtc', 'real time clock', 'time', 'date', 'ds1307', 'ds3231', 'i2c', 'clock', 'alarm', 'temperature'],
+    description: 'Real-time clock over I²C (0x68). Time registers 0x00–0x06 in BCD, refreshed as the simulation runs. Read it with Wire.',
+    w: 90, h: 60, pins: row(['VCC', 'GND', 'SCL', 'SDA'], 0),
+    props: [
+      { key: 'start', label: 'Start time', type: 'text', help: 'HH:MM:SS, 24-hour clock' },
+      { key: 'date', label: 'Start date', type: 'text', help: 'YYYY-MM-DD' },
+    ],
+    defaults: { start: '12:00:00', date: '2026-01-01', address: '0x68' },
+    draw: module('DS3231', '#1e3a8a', 'RTC', c => valueText(c, String(c.props.start ?? '12:00:00'), c.h - 20, '#dbe4ff')),
+  },
+  {
+    type: 'ads1115', name: 'ADS1115 16-bit ADC', prefix: 'ADC', category: SENS, sim: true, i2c: true,
+    tags: ['adc', 'analog', 'i2c', 'ads1115', 'ads1015', '16-bit', 'measure', 'voltage', 'converter'],
+    description: '4-channel 16-bit I²C ADC (0x48–0x4B). Single-ended A0–A3 and differential inputs with the usual PGA settings; read the conversion register with Wire.',
+    w: 90, h: 60, pins: row(['VCC', 'GND', 'SCL', 'SDA'], 0),
+    props: [
+      range('a0', 'A0 voltage', 0, 5, ' V', 0.01), range('a1', 'A1 voltage', 0, 5, ' V', 0.01),
+      range('a2', 'A2 voltage', 0, 5, ' V', 0.01), range('a3', 'A3 voltage', 0, 5, ' V', 0.01),
+      { key: 'address', label: 'I²C address', type: 'select', options: ['0x48', '0x49', '0x4a', '0x4b'] },
+    ],
+    defaults: { a0: 1.65, a1: 0.8, a2: 2.5, a3: 0, address: '0x48' },
+    draw: module('ADS1115', '#0f766e', '16-bit ADC', c => valueText(c, `${(+c.props.a0).toFixed(2)} V`, c.h - 20)),
+  },
 
   {
     type: 'touch', name: 'Touch Sensor TTP223', prefix: 'S', category: SENS, sim: true,
@@ -1243,16 +1305,29 @@ export const PART_LIST: PartDef[] = [
     tags: ['clock', 'square wave', 'oscillator', 'pulse', 'frequency', 'signal generator', 'dclock'],
     description: 'Square wave (0 / 5 V) at the chosen frequency and duty cycle. Works with or without a microcontroller.',
     w: 60, h: 40, pins: [pin('out', 'OUT', 60, 20)],
-    props: [{ key: 'freq', label: 'Frequency', type: 'select', options: ['0.5', '1', '2', '5', '10', '50', '100', '500', '1000', '5000', '10000'], unit: 'Hz' }, range('duty', 'Duty cycle', 5, 95, '%')],
-    defaults: { freq: '1', duty: 50 }, label: p => `${+p.freq >= 1000 ? +p.freq / 1000 + ' kHz' : p.freq + ' Hz'}`, draw: drawClock,
+    props: [{ key: 'freq', label: 'Frequency', type: 'select', options: ['0.5', '1', '2', '5', '10', '50', '100', '500', '1000', '5000', '10000'], unit: 'Hz' }, range('duty', 'Duty cycle', 5, 95, '%'), range('amplitude', 'Amplitude', 1, 5, ' V', 0.1)],
+    defaults: { freq: '1', duty: 50, amplitude: 5 }, label: p => `${+p.freq >= 1000 ? +p.freq / 1000 + ' kHz' : p.freq + ' Hz'}`, draw: drawClock,
   },
   {
     type: 'scope', name: 'Oscilloscope (4 ch)', prefix: 'OSC', category: INST, sim: true,
-    tags: ['oscilloscope', 'scope', 'waveform', 'signal', 'measure', 'frequency', 'virtual instrument'],
-    description: 'Four channels (A–D) referenced to GND, drawn live on its screen. Shows the frequency on channel A.',
+    tags: ['oscilloscope', 'scope', 'waveform', 'signal', 'measure', 'frequency', 'virtual instrument', 'volts div', 'time div', 'coupling', 'trigger'],
+    description: 'Four live channels (A–D) referenced to GND. Per channel: on/off, DC/AC coupling and volts/div. Time/div and an edge trigger set the window; Vpp and frequency are measured for every channel.',
     w: 240, h: 150, pins: [pin('A', 'A', 0, 30), pin('B', 'B', 0, 60), pin('C', 'C', 0, 90), pin('D', 'D', 0, 120), pin('GND', 'GND', 120, 150, 'gnd')],
     optional: ['B', 'C', 'D', 'GND'],
-    props: [{ key: 'timebase', label: 'Time / div', type: 'select', options: ['0.1', '0.5', '1', '5', '10', '50', '100', '500'], unit: 'ms' }], defaults: { timebase: '10' }, draw: drawScope,
+    props: [
+      { key: 'timebase', label: 'Time / div', type: 'select', options: ['0.05', '0.1', '0.2', '0.5', '1', '2', '5', '10', '20', '50', '100', '200', '500'], unit: 'ms' },
+      { key: 'trigger', label: 'Trigger source', type: 'select', options: ['A', 'B', 'C', 'D', 'Auto'], help: 'Rising edge at 2.5 V; Auto = free running' },
+      ...SCOPE_CH.flatMap(ch => ([
+        { key: `ch${ch}`, label: `Channel ${ch}`, type: 'bool' as const },
+        { key: `coup${ch}`, label: `Channel ${ch} coupling`, type: 'select' as const, options: ['DC', 'AC'] },
+        { key: `vdiv${ch}`, label: `Channel ${ch} volts / div`, type: 'select' as const, options: ['0.1', '0.2', '0.5', '1', '2', '5'] },
+      ])),
+    ],
+    defaults: {
+      timebase: '10', trigger: 'A', chA: true, chB: true, chC: true, chD: true,
+      coupA: 'DC', coupB: 'DC', coupC: 'DC', coupD: 'DC',
+      vdivA: '2', vdivB: '2', vdivC: '2', vdivD: '2',
+    }, draw: drawScope,
   },
   {
     type: 'dcsource', name: 'DC Voltage Source', prefix: 'V', category: PWR, sim: true,
@@ -1354,14 +1429,17 @@ export const PART_LIST: PartDef[] = [
   {
     type: 'voltmeter', name: 'Voltmeter', prefix: 'VM', category: INST, sim: true,
     tags: ['multimeter', 'measure', 'voltage', 'dmm', 'probe'],
-    description: 'Shows the (PWM-averaged) voltage between + and COM.',
-    w: 80, h: 60, pins: [pin('p', '+', 20, 60), pin('n', 'COM', 60, 60)], props: [], defaults: {}, draw: drawMeter,
+    description: 'Measures between + and COM. DC mode shows the PWM-averaged voltage, AC mode the true RMS of the fluctuating part.',
+    w: 80, h: 60, pins: [pin('p', '+', 20, 60), pin('n', 'COM', 60, 60)],
+    props: [{ key: 'mode', label: 'Mode', type: 'select', options: ['DC', 'AC (RMS)'] }], defaults: { mode: 'DC' }, draw: drawMeter,
   },
   {
     type: 'probe', name: 'Logic Probe', prefix: 'LP', category: INST, sim: true,
     tags: ['logic', 'probe', 'high low', 'debug', 'test'],
     description: 'Shows H, L or Z (floating) for the net it touches.',
-    w: 60, h: 20, pins: [pin('in', 'IN', 0, 10)], props: [], defaults: {}, draw: drawProbe,
+    w: 60, h: 20, pins: [pin('in', 'IN', 0, 10)],
+    props: [{ key: 'threshold', label: 'Logic family', type: 'select', options: ['2.5', '1.4'], help: '2.5 V = CMOS, 1.4 V = TTL' }],
+    defaults: { threshold: '2.5' }, draw: drawProbe,
   },
 ];
 
