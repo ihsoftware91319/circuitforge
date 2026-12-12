@@ -7,13 +7,25 @@ export interface Pt { x: number; y: number }
 export interface PropDef {
   key: string;
   label: string;
-  type: 'si' | 'select' | 'range' | 'text';
+  type: 'si' | 'select' | 'range' | 'text' | 'bool';
   options?: string[];
   min?: number;
   max?: number;
   step?: number;
   unit?: string;
   help?: string;
+}
+
+/** Per-channel oscilloscope measurements for the current screen window. */
+export interface ScopeStats {
+  on: boolean;
+  /** peak-to-peak of the raw signal in volts */
+  vpp: number;
+  min: number;
+  max: number;
+  mean: number;
+  /** frequency of the last visible period, 0 when it cannot be measured */
+  hz: number;
 }
 
 export interface PinDef {
@@ -45,6 +57,7 @@ export interface PartLive {
   inv?: boolean;
   flip?: number;          // bit0 mirror X, bit1 mirror Y (display orientation)
   traces?: [number, number][][]; // oscilloscope: per channel [x 0..1, volts]
+  scope?: ScopeStats[];           // oscilloscope: per channel measurements
 }
 
 export interface DrawCtx {

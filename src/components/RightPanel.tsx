@@ -12,6 +12,9 @@ function PropEditor({ part, def }: { part: PartInst; def: PropDef }) {
   if (def.type === 'select') {
     return <select value={val} onChange={e => setProps(part.id, { [def.key]: e.target.value })}>{def.options!.map(o => <option key={o}>{o}</option>)}</select>;
   }
+  if (def.type === 'bool') {
+    return <input type="checkbox" checked={!!val} onChange={e => setProps(part.id, { [def.key]: e.target.checked })} />;
+  }
   if (def.type === 'range') {
     return (
       <div className="rangerow">
@@ -25,6 +28,33 @@ function PropEditor({ part, def }: { part: PartInst; def: PropDef }) {
     return <input className="mono" value={draft ?? formatSI(+val, def.unit)} onFocus={e => { setDraft(formatSI(+val)); e.target.select(); }} onChange={e => setDraft(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setDraft(null); }} />;
   }
   return <input value={val ?? ''} onChange={e => setProps(part.id, { [def.key]: e.target.value })} />;
+}
+
+const SCOPE_CH = ['A', 'B', 'C', 'D'];
+const SCOPE_COLORS = ['#ffd43b', '#4dabf7', '#ff6b6b', '#69db7c'];
+const SCOPE_CH_KEYS = new Set(SCOPE_CH.flatMap(ch => [`ch${ch}`, `coup${ch}`, `vdiv${ch}`]));
+
+/** Oscilloscope channel strip: on/off, coupling and volts per division per channel. */
+function ScopeChannels({ part }: { part: PartInst }) {
+  const setProps = useStore(s => s.setProps);
+  return (
+    <div className="scopech">
+      <div className="insp-h sm">Channels</div>
+      <div className="chr head"><span>CH</span><span>On</span><span>Coupling</span><span>Volts / div</span></div>
+      {SCOPE_CH.map((ch, i) => (
+        <div className="chr" key={ch}>
+          <b style={{ color: SCOPE_COLORS[i] }}>{ch}</b>
+          <input type="checkbox" checked={part.props[`ch${ch}`] !== false} onChange={e => setProps(part.id, { [`ch${ch}`]: e.target.checked })} />
+          <select value={part.props[`coup${ch}`] ?? 'DC'} onChange={e => setProps(part.id, { [`coup${ch}`]: e.target.value })}>
+            {['DC', 'AC'].map(v => <option key={v}>{v}</option>)}
+          </select>
+          <select value={part.props[`vdiv${ch}`] ?? '2'} onChange={e => setProps(part.id, { [`vdiv${ch}`]: e.target.value })}>
+            {['0.1', '0.2', '0.5', '1', '2', '5'].map(v => <option key={v} value={v}>{v} V</option>)}
+          </select>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function Inspector() {
@@ -74,9 +104,10 @@ export function Inspector() {
       <div className="insp-h">{def.name} {def.sim ? <span className="badge ok">sim</span> : <span className="badge no">visual</span>}</div>
       <p className="muted">{def.description}</p>
       <label className="field"><span>Reference</span><input value={part.ref} onChange={e => setRef(part.id, e.target.value)} /></label>
-      {def.props.map(pd => (
+      {def.props.filter(pd => !(part.type === 'scope' && SCOPE_CH_KEYS.has(pd.key))).map(pd => (
         <label key={pd.key} className="field"><span>{pd.label}</span><PropEditor part={part} def={pd} />{pd.help && <small>{pd.help}</small>}</label>
       ))}
+      {part.type === 'scope' && <ScopeChannels part={part} />}
       <div className="btnrow">
         <button className="btn" onClick={rotateSelected}>⟳ Rotate</button>
         <button className="btn" onClick={duplicateSelected}>⧉ Duplicate</button>

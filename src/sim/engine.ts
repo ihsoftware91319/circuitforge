@@ -65,12 +65,12 @@ export interface Pwm { freq: number; duty: number }
 
 /** Time-averaged value (PWM brightness, motor speed, meter readings). */
 class Avg {
-  acc = 0; last: number; val = 0; win: number; out = 0;
-  constructor(c: number) { this.last = c; this.win = c; }
+  acc = 0; last: number; val = 0; win: number; out = 0; window: number;
+  constructor(c: number, window = 8000) { this.last = c; this.win = c; this.window = window; }
   set(v: number, c: number) { this.acc += (c - this.last) * this.val; this.last = c; this.val = v; }
   sample(c: number) {
     const span = c - this.win;
-    if (span > 8000) { this.out = (this.acc + (c - this.last) * this.val) / span; this.acc = 0; this.last = c; this.win = c; }
+    if (span > this.window) { this.out = (this.acc + (c - this.last) * this.val) / span; this.acc = 0; this.last = c; this.win = c; }
     else if (span < 0) { this.acc = 0; this.last = c; this.win = c; }
     return this.out;
   }
@@ -413,6 +413,77 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
       }),
     };
   },
+  ds3231: b => {
+    const st = b.old?.regs ? b.old : { regs: new Uint8Array(0x13), ptr: 0, expectReg: true };
+    const r = st.regs;
+    const base = (() => {
+      const m = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/.exec(String(b.props.start ?? '12:00:00'));
+      return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3] || 0) : 43200;
+    })();
+    const [y0, m0, d0] = (() => {
+      const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(String(b.props.date ?? '2026-01-01'));
+      return m ? [+m[1], +m[2], +m[3]] : [2026, 1, 1];
+    })();
+    const bcd = (n: number) => ((Math.floor(n / 10) << 4) | (n % 10)) & 0xff;
+    const refresh = () => {
+      const t = base + Math.floor(b.sim.cycles / F_CPU);
+      const d = new Date(Date.UTC(y0, m0 - 1, d0 + Math.floor(t / 86400)));
+      r[0x00] = bcd(t % 60);
+      r[0x01] = bcd(Math.floor(t / 60) % 60);
+      r[0x02] = bcd(Math.floor(t / 3600) % 24);
+      r[0x03] = d.getUTCDay() + 1;                       // 1 = Sunday, as in the DS3231
+      r[0x04] = bcd(d.getUTCDate());
+      r[0x05] = bcd(d.getUTCMonth() + 1);
+      r[0x06] = bcd(d.getUTCFullYear() % 100);
+      r[0x0e] = 0x00; r[0x0f] = 0x00;                    // control, status (OSF cleared)
+      r[0x10] = 0x00; r[0x11] = 25; r[0x12] = 0x00;      // ageing, temperature 25.00 °C
+    };
+    refresh();
+    return {
+      id: b.part.id, type: 'ds3231', state: st,
+      i2c: i2cTarget(b, () => 0x68, {
+        start(read) { st.expectReg = !read; if (read) refresh(); },
+        write(v) { if (st.expectReg) { st.ptr = v & 0x7f; st.expectReg = false; } else st.ptr = (st.ptr + 1) % 0x13; return true; },
+        read() { refresh(); const v = r[st.ptr] ?? 0; st.ptr = (st.ptr + 1) % 0x13; return v; },
+      }),
+    };
+  },
+  ads1115: b => {
+    const st = b.old?.conf !== undefined ? b.old : { conf: 0x8583, ptr: 0, expectReg: true, rhi: true, conv: 0 };
+    const convert = () => {
+      const mux = (st.conf >> 12) & 7, pga = (st.conf >> 9) & 7;
+      const fs = [6.144, 4.096, 2.048, 1.024, 0.512, 0.256, 0.256, 0.256][pga];
+      const a = [b.props.a0, b.props.a1, b.props.a2, b.props.a3].map(x => Math.max(0, Math.min(5, +x || 0)));
+      // ADS1115: 100..111 are single-ended AIN0..3; 000..011 the four differential pairs
+      const v = mux >= 4 ? a[mux - 4] : mux === 0 ? a[0] - a[1] : mux === 1 ? a[0] - a[3] : mux === 2 ? a[1] - a[3] : a[2] - a[3];
+      st.conv = Math.max(-32768, Math.min(32767, Math.round((v / fs) * 32768))) & 0xffff;
+    };
+    return {
+      id: b.part.id, type: 'ads1115', state: st,
+      i2c: i2cTarget(b, () => parseInt(b.props.address) || 0x48, {
+        start(read) { st.expectReg = !read; st.rhi = true; if (read) convert(); },
+        write(v) {
+          if (st.expectReg) { st.ptr = v & 3; st.expectReg = false; st.rhi = true; return true; }
+          if (st.ptr === 1) {
+            if (st.rhi) st.conf = (st.conf & 0x00ff) | (v << 8); else st.conf = (st.conf & 0xff00) | v;
+            st.rhi = !st.rhi;
+          }
+          return true;
+        },
+        read() {
+          if (st.ptr === 0 && st.rhi) convert();
+          let v: number;
+          if (st.ptr === 0) v = st.rhi ? (st.conv >> 8) & 0xff : st.conv & 0xff;
+          else if (st.ptr === 1) v = st.rhi ? (st.conf >> 8) & 0xff : st.conf & 0xff;
+          else if (st.ptr === 2) v = 0;
+          else v = st.rhi ? 0x80 : 0x00;
+          st.rhi = !st.rhi;
+          if (st.rhi) st.ptr = (st.ptr + 1) & 3;
+          return v;
+        },
+      }),
+    };
+  },
 
   // ---------------------------------------------------------- inputs
   button: b => SWITCH(b, 'a', 'b', () => b.sim.key(b.part.id, 'btn')),
@@ -662,6 +733,7 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   clockgen: b => {
     const f = Math.max(0.1, Math.min(100_000, parseFloat(b.props.freq) || 1));
     const duty = Math.max(1, Math.min(99, +b.props.duty || 50)) / 100;
+    const amp = Math.max(1, Math.min(5, parseFloat(b.props.amplitude) || 5));
     const st = b.old?.gen !== undefined ? b.old : { level: 0, gen: 0 };
     const gen = ++st.gen;                                // a rebuild starts a new chain; old timers stop
     const tick = () => {
@@ -670,7 +742,7 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
       b.sim.schedule((st.level ? duty : 1 - duty) * 1e6 / f, tick);
     };
     b.sim.schedule((st.level ? duty : 1 - duty) * 1e6 / f, tick);
-    return { id: b.part.id, type: 'clockgen', state: st, order: 1, drive: s => s.drive(b.pin('out'), st.level ? 5 : 0, 3), live: () => ({ on: !!st.level }) };
+    return { id: b.part.id, type: 'clockgen', state: st, order: 1, drive: s => s.drive(b.pin('out'), st.level ? amp : 0, 3), live: () => ({ on: !!st.level }) };
   },
   spdt: b => ({ id: b.part.id, type: 'spdt', state: {}, merge: s => s.union(b.pin('com'), b.pin(b.props.pos === 'B' ? 'b' : 'a')) }),
   touch: b => digitalSensor(b, 'OUT', () => b.sim.key(b.part.id, 'btn')),
@@ -787,39 +859,87 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
         return false;
       },
       live(c) {
-        // a window of traces for the screen: [{t (s, relative to now), v}] per channel
-        const span = (parseFloat(b.props.timebase) || 10) * 10 / 1000 * F_CPU;   // 10 divisions
+        // screen window: 10 divisions of `timebase` ms, aligned to a rising edge of the trigger channel
+        const tb = Math.max(0.01, parseFloat(b.props.timebase) || 10);
+        const span = (tb * 10 / 1000) * F_CPU;
+        const CH = ['A', 'B', 'C', 'D'];
+        const trig = CH.indexOf(String(b.props.trigger ?? 'A'));
+        let start = c - span;
+        if (trig >= 0) {
+          const edgeBefore = c - span * 0.9;   // wait for 90 % of the window after the edge
+          const tr = st.tr[trig];
+          for (let i = tr.t.length - 1; i > 0 && tr.t[i] > c - span * 4; i--) {
+            if (tr.t[i] <= edgeBefore && tr.v[i] >= 2.5 && !(tr.v[i - 1] >= 2.5)) { start = tr.t[i] - span * 0.1; break; }
+          }
+        }
+        const end = start + span;
+        const clip = (x: number) => Math.max(0, Math.min(1, x));
         const traces = st.tr.map((tr: { t: number[]; v: number[] }) => {
           const pts: [number, number][] = [];
           let i = tr.t.length - 1;
-          while (i > 0 && tr.t[i] > c - span) i--;
-          for (; i < tr.t.length; i++) pts.push([Math.max(0, (tr.t[i] - (c - span)) / span), tr.v[i]]);
+          while (i > 0 && tr.t[i] > start) i--;
+          if (i > 0) i--;                                   // include the sample just before the window
+          for (; i < tr.t.length; i++) if (tr.t[i] <= end) pts.push([clip((tr.t[i] - start) / span), tr.v[i]]);
           if (pts.length) pts.push([1, pts[pts.length - 1][1]]);
           return pts;
         });
-        // frequency of channel A from its rising edges in the window
-        const a = st.tr[0]; let rises = 0, first = -1, last = -1;
-        for (let i = 1; i < a.t.length; i++) if (a.t[i] > c - span && a.v[i] >= 2.5 && !(a.v[i - 1] >= 2.5)) { rises++; if (first < 0) first = a.t[i]; last = a.t[i]; }
-        const hz = rises > 1 ? ((rises - 1) * F_CPU) / (last - first) : 0;
-        return { traces, reading: hz ? (hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(hz < 10 ? 2 : 1)} Hz`) : '' } as PartLive;
+        // measurements over the visible window, per channel
+        const scope = st.tr.map((tr: { t: number[]; v: number[] }, i: number) => {
+          let min = Infinity, max = -Infinity, sum = 0, n = 0;
+          let rises = 0, first = -1, last = -1;
+          let prev: number | null = null;
+          for (let j = 0; j < tr.t.length; j++) {
+            const t = tr.t[j], v = tr.v[j];
+            if (t < start || t > end || Number.isNaN(v)) { prev = null; continue; }
+            min = Math.min(min, v); max = Math.max(max, v); sum += v; n++;
+            if (prev !== null && v >= 2.5 && prev < 2.5) { rises++; if (first < 0) first = t; last = t; }
+            prev = v;
+          }
+          const hz = rises > 1 ? ((rises - 1) * F_CPU) / (last - first) : 0;
+          return { on: b.props[`ch${CH[i]}`] !== false, vpp: n ? max - min : 0, min: n ? min : 0, max: n ? max : 0, mean: n ? sum / n : 0, hz };
+        });
+        const a = scope[0];
+        const reading = a.hz > 0 ? (a.hz >= 1000 ? `${(a.hz / 1000).toFixed(2)} kHz` : `${a.hz.toFixed(a.hz < 10 ? 2 : 1)} Hz`) : '';
+        return { traces, scope, reading } as PartLive;
       },
     };
   },
   // ---------------------------------------------------------- instruments
   voltmeter: b => {
-    const st = b.old?.avg ? b.old : { avg: new Avg(b.now), ok: false };
+    // `av`/`av2` integrate the raw pin voltage over 50 ms so a low-frequency square wave is measured too
+    const st = b.old?.avg ? b.old : { avg: new Avg(b.now), av: new Avg(b.now, 8e5), av2: new Avg(b.now, 8e5), ok: false, v: 0, acPwm: null as number | null };
     const P = b.pin('p'), N = b.pin('n');
     return {
       id: b.part.id, type: 'voltmeter', state: st,
-      commit(s) { st.ok = s.p(P) > 0 && s.p(N) > 0; st.avg.set(st.ok ? (s.v(P) - s.v(N)) * ((s.pwm(P) ?? s.pwm(N))?.duty ?? 1) : 0, s.cycles); return false; },
-      live(c) { const v = st.avg.sample(c); return { reading: st.ok ? `${v.toFixed(2)} V` : '— V' }; },
+      commit(s) {
+        st.ok = s.p(P) > 0 && s.p(N) > 0;
+        const pwm = s.pwm(P) ?? s.pwm(N);
+        const duty = pwm?.duty ?? 1;
+        const level = st.ok ? s.v(P) - s.v(N) : 0;
+        st.v = level * duty;
+        // a PWM pin holds one level and varies its duty, so the ripple follows Vpk·√(d(1−d));
+        // a pin that actually swings (clock, square wave) is integrated directly
+        st.acPwm = pwm && duty < 1 ? level * Math.sqrt(Math.max(0, duty * (1 - duty))) : null;
+        st.avg.set(st.v, s.cycles);
+        st.av.set(level, s.cycles); st.av2.set(level * level, s.cycles);
+        return false;
+      },
+      live(c) {
+        if (!st.ok) return { reading: '— V' };
+        if (b.props.mode === 'AC (RMS)') {
+          const rms = st.acPwm !== null ? st.acPwm : Math.sqrt(Math.max(0, st.av2.sample(c) - st.av.sample(c) ** 2));
+          return { reading: `${rms.toFixed(2)} V~` };
+        }
+        return { reading: `${st.avg.sample(c).toFixed(2)} V` };
+      },
     };
   },
   probe: b => {
     const st = b.old ?? { r: 'Z' };
+    const th = parseFloat(b.props.threshold) || 2.5;
     return {
       id: b.part.id, type: 'probe', state: st,
-      commit(s) { const i = b.pin('in'); st.r = s.p(i) === 0 ? 'Z' : s.v(i) >= 2.5 ? 'H' : s.v(i) < 0.8 ? 'L' : '?'; return false; },
+      commit(s) { const i = b.pin('in'); st.r = s.p(i) === 0 ? 'Z' : s.v(i) >= th ? 'H' : s.v(i) < th * 0.55 ? 'L' : '?'; return false; },
       live() { return { reading: st.r }; },
     };
   },
