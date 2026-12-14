@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { PARTS } from './parts';
 import { partBox, snap, type PartInst, type PinRef, type Project, type Pt, type Rot } from './model';
 import { EXAMPLE_LIST, loadExample } from './examples';
+import { pruneJunctions, splitWire } from './junction';
 import { NEW_SKETCH } from './arduinoApi';
 
 export type Selection = { kind: 'part' | 'wire'; id: string } | null;
@@ -72,6 +73,8 @@ interface State {
   deleteSelected(): void;
   duplicateSelected(): void;
   addWire(a: PinRef, b: PinRef, via?: Pt[]): void;
+  /** put a junction on a wire at `at` (and connect `from` to it, if given); returns the junction pin */
+  joinWire(wireId: string, at: Pt, from?: PinRef, via?: Pt[]): PinRef | null;
   setProps(id: string, patch: Record<string, any>, record?: boolean): void;
   setRef(id: string, ref: string): void;
   setFirmware(source: string, hex?: string): void;
@@ -163,9 +166,9 @@ export const useStore = create<State>((set, get) => ({
     const { selection, project } = get();
     if (!selection) return;
     get().checkpoint();
-    if (selection.kind === 'wire') set({ project: { ...project, wires: project.wires.filter(w => w.id !== selection.id) }, selection: null });
+    if (selection.kind === 'wire') set({ project: pruneJunctions({ ...project, wires: project.wires.filter(w => w.id !== selection.id) }), selection: null });
     else set({
-      project: { ...project, parts: project.parts.filter(p => p.id !== selection.id), wires: project.wires.filter(w => w.a.part !== selection.id && w.b.part !== selection.id) },
+      project: pruneJunctions({ ...project, parts: project.parts.filter(p => p.id !== selection.id), wires: project.wires.filter(w => w.a.part !== selection.id && w.b.part !== selection.id) }),
       selection: null,
     });
   },
@@ -174,6 +177,20 @@ export const useStore = create<State>((set, get) => ({
     if (selection?.kind !== 'part') return;
     const src = project.parts.find(p => p.id === selection.id);
     if (src) { const id = get().addPart(src.type, src.x + 20, src.y + 20); get().setProps(id, src.props, false); }
+  },
+  joinWire(wireId, at, from, via) {
+    const { project } = get();
+    const r = splitWire(project, wireId, at);
+    if (!r) return null;
+    if (from && from.part === r.junction.part) return null;
+    get().checkpoint();
+    let wires = r.project.wires;
+    if (from) {
+      const dup = wires.some(w => (same(w.a, from) && same(w.b, r.junction)) || (same(w.a, r.junction) && same(w.b, from)));
+      if (!dup) wires = [...wires, { id: uid('w'), a: from, b: r.junction, ...(via?.length ? { via } : {}) }];
+    }
+    set({ project: { ...r.project, wires } });
+    return r.junction;
   },
   addWire(a, b, via) {
     const { project } = get();

@@ -12,7 +12,7 @@ export function Canvas() {
   const project = useStore(s => s.project);
   const selection = useStore(s => s.selection);
   const view = useStore(s => s.view);
-  const { select, setView, setCanvasSize, movePart, moveParts, checkpoint, addWire, addPart, setProps } = useStore.getState();
+  const { select, setView, setCanvasSize, movePart, moveParts, checkpoint, addWire, addPart, setProps, joinWire } = useStore.getState();
   const status = useLive(s => s.status);
   const snapShot = useLive(s => s.snap);
   const pressed = useLive(s => s.pressed);
@@ -158,6 +158,33 @@ export function Canvas() {
     if (wiring && (wiring.from.part !== g.ref.part || wiring.from.pin !== g.ref.pin)) { e.stopPropagation(); addWire(wiring.from, g.ref, wiring.via); setWiring(null); }
   };
 
+  // ---- wires connect to wires: a junction dot is placed where they meet
+  const onWireDown = (e: React.PointerEvent, wireId: string) => {
+    e.stopPropagation();
+    if (pinch.current) return;
+    const at = toWorld(e);
+    if (wiring) {
+      // finishing a wire on another wire joins them there
+      if (joinWire(wireId, at, wiring.from, wiring.via)) setWiring(null);
+      return;
+    }
+    // a click selects the wire; dragging out of it starts a new wire from that point
+    const sx = e.clientX, sy = e.clientY;
+    let started = false;
+    track(ev => {
+      if (started || Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+      started = true;
+      const j = joinWire(wireId, at);
+      if (j) setWiring({ from: j, at: toWorld(ev), via: [] });
+    }, () => { if (!started) select({ kind: 'wire', id: wireId }); });
+  };
+  const onWireUp = (e: React.PointerEvent, wireId: string, ends: string[]) => {
+    // releasing a drag on a wire (not the one it started from) connects there
+    if (!wiring || ends.includes(wiring.from.part)) return;
+    e.stopPropagation();
+    if (joinWire(wireId, toWorld(e), wiring.from, wiring.via)) setWiring(null);
+  };
+
   const onDrop = (e: React.DragEvent) => {
     const type = e.dataTransfer.getData('application/x-part');
     if (!type || !PARTS[type]) return;
@@ -189,7 +216,7 @@ export function Canvas() {
   return (
     <svg
       ref={svgRef}
-      className="canvas"
+      className={`canvas${wiring ? ' wiring' : ''}`}
       onPointerDownCapture={onAnyDown}
       onPointerDown={onBgDown}
       onPointerMove={e => { if (wiring) setWiring({ ...wiring, at: toWorld(e) }); }}
@@ -244,7 +271,7 @@ export function Canvas() {
           const sel = selection?.kind === 'wire' && selection.id === wp.w.id;
           const hl = hoverNet !== null && wp.net === hoverNet;
           return (
-            <g key={wp.w.id} onPointerDown={e => { e.stopPropagation(); if (!wiring) select({ kind: 'wire', id: wp.w.id }); }} style={{ cursor: 'pointer' }}>
+            <g key={wp.w.id} className="wiregrp" onPointerDown={e => onWireDown(e, wp.w.id)} onPointerUp={e => onWireUp(e, wp.w.id, [wp.w.a.part, wp.w.b.part])} style={{ cursor: wiring ? 'crosshair' : 'pointer' }}>
               <path d={d} className="wire-hit" />
               {sel && <path d={d} className="wire-sel" />}
               <path d={d} className="wire" style={{ stroke: wireColor(wp.v, hl) }} />
@@ -283,7 +310,7 @@ export function Canvas() {
           );
         })}
       </g>
-      {wiring && <text x={12} y={22} className="hint">{coarse ? 'Tap a pin to finish · tap empty space to bend · tap the first pin to cancel' : 'Click a pin to finish · click empty space to add a bend · Esc to cancel'}</text>}
+      {wiring && <text x={12} y={22} className="hint">{coarse ? 'Tap a pin or a wire to finish · tap empty space to bend · tap the first pin to cancel' : 'Click a pin or anywhere on a wire to finish · click empty space to add a bend · Esc to cancel'}</text>}
       {!project.parts.length && <text x="50%" y="50%" textAnchor="middle" className="empty">{coarse ? 'Tap “Parts” below to add components' : 'Drag parts from the library, or press Ctrl+K'}</text>}
     </svg>
   );

@@ -1663,5 +1663,13 @@ export const PART_LIST: PartDef[] = [
   },
 ];
 
-export const PARTS: Record<string, PartDef> = Object.fromEntries(PART_LIST.map(p => [p.type, p]));
+/** wire junction dot: created by connecting a wire to the middle of another wire (not in the library) */
+const JUNCTION: PartDef = {
+  type: 'junction', hideRef: true, name: 'Wire junction', prefix: 'J', category: 'Prototyping', sim: true,
+  tags: [], description: 'Where wires meet. Drag it to move the joint; delete it to remove the joint and its wires.',
+  w: 20, h: 20, pins: [pin('j', 'node', 10, 10, 'passive')], props: [], defaults: {},
+  draw: () => <circle cx={10} cy={10} r={3.6} fill="var(--wire)" stroke="var(--canvas)" strokeWidth={0.8} />,
+};
+
+export const PARTS: Record<string, PartDef> = Object.fromEntries([...PART_LIST, JUNCTION].map(p => [p.type, p]));
 export const CATEGORIES = [...new Set(PART_LIST.map(p => p.category))];
