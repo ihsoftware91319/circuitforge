@@ -4,6 +4,7 @@ import { getSim, sendSerial, useLive } from '../sim/runtime';
 import { F_CPU } from '../sim/engine';
 import { runErc } from '../netlist';
 import { BROKER_PRESETS, bridge, normalizePrefix, randomPrefix } from '../sim/bridge';
+import { PARTS, SCOPE_CH, SCOPE_COLORS, SCOPE_TIMEBASES, fmtDiv, fmtHz, fmtV } from '../parts';
 
 const WINDOWS: [string, number][] = [['1 ms', 0.001], ['10 ms', 0.01], ['100 ms', 0.1], ['1 s', 1], ['5 s', 5]];
 
@@ -227,6 +228,85 @@ function Problems() {
   );
 }
 
+/** Large oscilloscope screen for the selected (or first) scope part, with a measurement table and quick controls. */
+function ScopeView() {
+  const project = useStore(s => s.project);
+  const selection = useStore(s => s.selection);
+  const setProps = useStore(s => s.setProps);
+  const focusPart = useStore(s => s.focusPart);
+  const scopes = project.parts.filter(p => p.type === 'scope');
+  const sel = selection?.kind === 'part' ? scopes.find(p => p.id === selection.id) : undefined;
+  const [pick, setPick] = useState<string | null>(null);
+  const part = sel ?? scopes.find(p => p.id === pick) ?? scopes[0];
+  const live = useLive(s => (part ? s.snap?.parts[part.id] : undefined));
+  const box = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 640, h: 220 });
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: Math.max(300, el.clientWidth), h: Math.max(140, el.clientHeight) }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [part?.id]);
+  if (!part) return <div className="muted pad">Add an <b>Oscilloscope</b> from the Instruments category and wire its A–D inputs (and GND) to the signals you want to see. It is shown here in large.</div>;
+  const pr = part.props;
+  const set = (o: Record<string, any>) => setProps(part.id, o);
+  const tbi = Math.max(0, SCOPE_TIMEBASES.indexOf(String(pr.timebase)));
+  const stats = live?.scope ?? [];
+  const running = pr.run !== false;
+  return (
+    <div className="scopeview">
+      <div className="scopescreen" ref={box}>
+        <svg width={size.w} height={size.h} viewBox={`0 0 ${size.w} ${size.h}`}>
+          {PARTS.scope.draw({ props: pr, live: live ?? {}, w: size.w, h: size.h, pins: [] })}
+        </svg>
+      </div>
+      <div className="scopeside">
+        <div className="scopectl">
+          {scopes.length > 1 && (
+            <select value={part.id} onChange={e => { setPick(e.target.value); focusPart(e.target.value); }}>
+              {scopes.map(p => <option key={p.id} value={p.id}>{p.ref}</option>)}
+            </select>
+          )}
+          <button className={`btn ${running ? '' : 'on'}`} onClick={() => set({ run: !running })} title="Freeze / resume the screen">{running ? '■ Stop' : '▶ Run'}</button>
+          <button className="btn" disabled={tbi <= 0} onClick={() => set({ timebase: SCOPE_TIMEBASES[tbi - 1] })} title="Faster time base">−</button>
+          <span className="mono tb">{fmtDiv(parseFloat(pr.timebase) || 1)}/div</span>
+          <button className="btn" disabled={tbi >= SCOPE_TIMEBASES.length - 1} onClick={() => set({ timebase: SCOPE_TIMEBASES[tbi + 1] })} title="Slower time base">+</button>
+          <select value={pr.trigger ?? 'A'} onChange={e => set({ trigger: e.target.value })} title="Trigger source">
+            {[...SCOPE_CH, 'Off'].map(t => <option key={t} value={t}>{t === 'Off' ? 'Trig off' : `Trig ${t}`}</option>)}
+          </select>
+          <select value={pr.slope ?? 'rising'} onChange={e => set({ slope: e.target.value })} title="Trigger slope">
+            <option value="rising">↑ rising</option><option value="falling">↓ falling</option>
+          </select>
+          <select value={pr.display ?? 'overlay'} onChange={e => set({ display: e.target.value })} title="Display mode">
+            <option value="overlay">Overlay</option><option value="split">Split</option>
+          </select>
+        </div>
+        <table className="scopemeas">
+          <thead><tr><th /><th>Vpp</th><th>Min</th><th>Max</th><th>Mean</th><th>RMS</th><th>Freq</th><th>Duty</th></tr></thead>
+          <tbody>
+            {SCOPE_CH.map((ch, i) => {
+              const st = stats[i];
+              if (pr[`ch${ch}`] === false) return null;
+              const has = st && st.on;
+              const f = has && st.hz > 0 ? st.hz : 0;
+              return (
+                <tr key={ch}>
+                  <td><b style={{ color: SCOPE_COLORS[i] }}>{ch}</b></td>
+                  <td>{has ? fmtV(st.vpp) : '—'}</td><td>{has ? fmtV(st.min) : '—'}</td><td>{has ? fmtV(st.max) : '—'}</td>
+                  <td>{has ? fmtV(st.mean) : '—'}</td><td>{has ? fmtV(st.rms) : '—'}</td>
+                  <td title={f ? `period ${fmtDiv(1000 / f)}` : ''}>{f ? fmtHz(f) : '—'}</td><td>{f && st.duty > 0 ? `${(st.duty * 100).toFixed(1)} %` : '—'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className="muted small">Volts/div, coupling and position per channel are in the Inspector when the scope is selected.</p>
+      </div>
+    </div>
+  );
+}
+
 export function BottomPanel() {
   const tab = useStore(s => s.bottomTab);
   const setTab = useStore(s => s.setBottomTab);
@@ -237,12 +317,14 @@ export function BottomPanel() {
     <section className="bottom">
       <div className="tabs">
         <button className={tab === 'logic' ? 'on' : ''} onClick={() => setTab('logic')}>Logic analyzer</button>
+        <button className={tab === 'scope' ? 'on' : ''} onClick={() => setTab('scope')}>Oscilloscope</button>
         <button className={tab === 'serial' ? 'on' : ''} onClick={() => setTab('serial')}>Serial monitor</button>
         <button className={tab === 'iot' ? 'on' : ''} onClick={() => setTab('iot')}>IoT / MQTT</button>
         <button className={tab === 'problems' ? 'on' : ''} onClick={() => setTab('problems')}>Problems {count > 0 && <span className="pill">{count}</span>}</button>
       </div>
       <div className="tabbody">
         {tab === 'logic' && <LogicAnalyzer />}
+        {tab === 'scope' && <ScopeView />}
         {tab === 'serial' && <Serial />}
         {tab === 'iot' && <Iot />}
         {tab === 'problems' && <Problems />}

@@ -59,7 +59,7 @@ interface State {
   setNameDialog(d: State['nameDialog']): void;
   showToast(text: string, kind?: 'ok' | 'error'): void;
   rightTab: 'props' | 'outline' | 'code';
-  bottomTab: 'logic' | 'serial' | 'iot' | 'problems';
+  bottomTab: 'logic' | 'scope' | 'serial' | 'iot' | 'problems';
 
   checkpoint(): void;
   undo(): void;

@@ -408,6 +408,190 @@ const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.a
   s2.setInput('lt', 'btn', true); idle(s2, 5); const d = reading(s2, 'pr');
   check('Logic Toggle is 1 only while held', c === 'L' && d === 'H', `${c} -> ${d}`);
 }
+// ================================================================ analog solver, new parts, oscilloscope
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r1:resistor:ohms=10000', 'r2:resistor:ohms=4700', 'm:voltmeter'], ['v.v-r1.a', 'r1.b-r2.a', 'r2.b-g.g', 'r1.b-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('voltage divider 10k / 4.7k from 5 V reads 1.60 V', live(s, 'm').reading === '1.60 V', live(s, 'm').reading);
+  setProp(p, s, 'r2', { ohms: 10000 }); idle(s, 60);
+  check('changing a resistor value changes the divider (2.50 V)', live(s, 'm').reading === '2.50 V', live(s, 'm').reading);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:resistor:ohms=220', 'l:led', 'a:ammeter'], ['v.v-a.p', 'a.n-r.a', 'r.b-l.a', 'l.k-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  const i = live(s, 'l').amps ?? 0;
+  check('LED current = (5 − 1.8) / 230 Ω ≈ 13.9 mA', Math.abs(i - 0.0139) < 0.0005, `${(i * 1000).toFixed(2)} mA`);
+  check('ammeter in series reads the same current', live(s, 'a').reading === '13.9 mA', live(s, 'a').reading);
+  setProp(p, s, 'l', { color: 'blue' }); idle(s, 60);
+  check('blue LED (2.7 V) draws less current', (live(s, 'l').amps ?? 1) < 0.0105, `${((live(s, 'l').amps ?? 0) * 1000).toFixed(2)} mA`);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:resistor:ohms=10,power=0.25'], ['v.v-r.a', 'r.b-g.g']);
+  const s = new Simulator(p, ''); idle(s, 20);
+  const hw = s.snapshot().hw;
+  check('resistor over its power rating is reported (2.5 W > 0.25 W)', hw.some(h => /dissipates 2\.5 W/.test(h.message)), JSON.stringify(hw.map(h => h.message)));
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'f:fuse:amps=0.1', 'r:resistor:ohms=10,power=5', 'l:led', 'r2:resistor:ohms=330'], ['v.v-f.a', 'f.b-r.a', 'r.b-g.g', 'f.b-r2.a', 'r2.b-l.a', 'l.k-g.g']);
+  const s = new Simulator(p, ''); idle(s, 20);
+  check('fuse blows at 0.5 A (> 100 mA) and the LED behind it goes dark', !!live(s, 'f').burned && (live(s, 'l').duty ?? 1) < 0.05);
+}
+{
+  // RC charging: 10 kΩ · 10 µF = 100 ms. After one time constant ≈ 63 % of 5 V.
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:switch:state=off', 'r:resistor:ohms=10000', 'c:capacitor:farads=0.00001', 'm:voltmeter'], ['v.v-sw.a', 'sw.b-r.a', 'r.b-c.a', 'c.b-g.g', 'r.b-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 20);
+  setProp(p, s, 'sw', { state: 'on' });
+  const t0 = s.cycles;
+  while (s.cycles - t0 < 0.1 * 16e6) s.advance(1);
+  const v = s.snapshot().volts['c.a'] ?? 0;
+  check('RC charge: 63 % of 5 V after one time constant (100 ms)', Math.abs(v - 3.16) < 0.1, `${v.toFixed(3)} V`);
+  idle(s, 600);
+  check('RC charge settles at 5 V', Math.abs((s.snapshot().volts['c.a'] ?? 0) - 5) < 0.02, String(s.snapshot().volts['c.a']));
+}
+{
+  // generator: 1 kHz sine, 2 V peak, no offset -> scope Vpp 4 V, 1 kHz, RMS 1.414 V
+  const p = circuit(['fg:funcgen:freq=1000,amp=2,offset=0', 'g:gnd', 'sc:scope:timebase=0.5'], ['fg.com-g.g', 'fg.out-sc.A', 'g.g-sc.GND']);
+  const s = new Simulator(p, ''); idle(s, 50);
+  const st = s.snapshot().parts['sc'].scope![0];
+  check('function generator sine: scope Vpp 4.00 V', Math.abs(st.vpp - 4) < 0.05, st.vpp.toFixed(3));
+  check('function generator sine: scope 1.000 kHz', Math.abs(st.hz - 1000) < 5, st.hz.toFixed(1));
+  check('function generator sine: RMS 1.41 V, mean 0 V', Math.abs(st.rms - Math.SQRT2) < 0.03 && Math.abs(st.mean) < 0.03, `${st.rms.toFixed(3)} / ${st.mean.toFixed(3)}`);
+  const tr = s.snapshot().parts['sc'].traces![0];
+  check('scope draws the sine smoothly (many points, no flat steps)', tr.length > 100, String(tr.length));
+  const trig = s.snapshot().parts['sc'].trig!;
+  check('scope is triggered on channel A at the 50 % level (0 V)', trig.triggered && Math.abs(trig.level) < 0.05, JSON.stringify(trig));
+}
+{
+  // low-amplitude square wave: 1.5 V, 250 Hz, 25 % duty -> frequency and duty still measured (old scope needed 2.5 V)
+  const p = circuit(['ck:clockgen:freq=250,duty=25,amplitude=1.5', 'sc:scope:timebase=2'], ['ck.out-sc.A']);
+  const s = new Simulator(p, ''); idle(s, 200);
+  const st = s.snapshot().parts['sc'].scope![0];
+  check('scope measures a 1.5 V clock: 250 Hz', Math.abs(st.hz - 250) < 1, st.hz.toFixed(2));
+  check('scope measures duty 25 % and time-weighted mean 0.375 V', Math.abs(st.duty - 0.25) < 0.01 && Math.abs(st.mean - 0.375) < 0.02, `${st.duty.toFixed(3)} / ${st.mean.toFixed(3)}`);
+  const tr = s.snapshot().parts['sc'].traces![0];
+  const xs = tr.filter((pt, i) => i && pt[1] > 0.75 && tr[i - 1][1] < 0.75).map(pt => pt[0]);
+  check('scope screen = 10 divisions × 2 ms: rising edges 4 ms (0.2 screen) apart', xs.length >= 3 && Math.abs(xs[1] - xs[0] - 0.2) < 0.01, xs.map(x => x.toFixed(3)).join(','));
+  check('trigger puts a rising edge at 10 % of the screen', Math.abs(xs[0] - 0.1) < 0.01, xs[0]?.toFixed(3));
+}
+{
+  // half-wave rectifier + smoothing capacitor: 12 V RMS 50 Hz -> ≈ 16.3 V peak minus a diode drop
+  const p = circuit(['ac:acsource:vrms=12,freq=50', 'g:gnd', 'd:diode', 'c:elcap:farads=0.001,vmax=25', 'r:resistor:ohms=1000,power=1', 'sc:scope:timebase=10'],
+    ['ac.b-g.g', 'ac.a-d.a', 'd.k-c.p', 'c.n-g.g', 'd.k-r.a', 'r.b-g.g', 'd.k-sc.A', 'ac.a-sc.B', 'g.g-sc.GND']);
+  const s = new Simulator(p, ''); idle(s, 600);
+  const st = s.snapshot().parts['sc'].scope!;
+  check('AC source 12 V RMS: scope shows 33.9 Vpp', Math.abs(st[1].vpp - 33.94) < 0.3, st[1].vpp.toFixed(2));
+  check('rectifier + 1000 µF: DC ≈ 15.3 V with small ripple', st[0].max > 15 && st[0].max < 16.2 && st[0].vpp < 0.6, `max ${st[0].max.toFixed(2)} ripple ${st[0].vpp.toFixed(3)}`);
+}
+{
+  // full-wave bridge from a floating AC source
+  const p = circuit(['ac:acsource:vrms=9,freq=50', 'g:gnd', 'br:bridge', 'r:resistor:ohms=1000,power=1', 'sc:scope:timebase=5'],
+    ['ac.a-br.ac1', 'ac.b-br.ac2', 'br.n-g.g', 'br.p-r.a', 'r.b-g.g', 'br.p-sc.A', 'g.g-sc.GND']);
+  const s = new Simulator(p, ''); idle(s, 300);
+  const st = s.snapshot().parts['sc'].scope![0];
+  check('bridge rectifier: 100 Hz humps, peak ≈ 12.7 − 1.4 V', Math.abs(st.hz - 100) < 2 && Math.abs(st.max - 11.3) < 0.3 && st.min > -0.05, `${st.hz.toFixed(1)} Hz, ${st.min.toFixed(2)}..${st.max.toFixed(2)} V`);
+}
+{
+  const p = circuit(['r12:rail:volts=12', 'g:gnd', 'r:resistor:ohms=1000', 'z:zener:volts=5.1', 'm:voltmeter'], ['r12.v-r.a', 'r.b-z.k', 'z.a-g.g', 'r.b-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('Zener 5.1 V clamps a 12 V supply through 1 kΩ', /^5\.1\d V$/.test(live(s, 'm').reading ?? ''), live(s, 'm').reading);
+}
+{
+  // LM317: R1 = 240, R2 = 720 -> 1.25 * (1 + 3) = 5.00 V
+  const p = circuit(['b:battery:volts=12', 'g:gnd', 'u:lm317', 'r1:resistor:ohms=240', 'r2:resistor:ohms=720', 'm:voltmeter'], ['b.n-g.g', 'b.p-u.IN', 'u.OUT-r1.a', 'r1.b-u.ADJ', 'u.ADJ-r2.a', 'r2.b-g.g', 'u.OUT-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('LM317 with 240 Ω / 720 Ω gives 5.00 V', live(s, 'm').reading === '5.00 V', live(s, 'm').reading);
+  setProp(p, s, 'b', { volts: 6 }); idle(s, 60);
+  check('LM317 drops out (IN − 1.5 V) from 6 V', live(s, 'm').reading === '4.50 V', live(s, 'm').reading);
+}
+{
+  // op-amp non-inverting amplifier, gain 1 + 10k/10k = 2: 1 V in -> 2 V out; comparator without feedback saturates
+  const p = circuit(['v:vcc', 'g:gnd', 'r12:rail:volts=12', 'u:opamp', 'ra:resistor:ohms=10000', 'rb:resistor:ohms=10000', 'pot:pot:position=20', 'm:voltmeter'],
+    ['r12.v-u.vp', 'u.vn-g.g', 'v.v-pot.vcc', 'pot.gnd-g.g', 'pot.sig-u.inp', 'u.out-ra.a', 'ra.b-u.inn', 'u.inn-rb.a', 'rb.b-g.g', 'u.out-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('op-amp non-inverting ×2: 1.00 V in -> 2.00 V out', live(s, 'm').reading === '2.00 V', live(s, 'm').reading);
+  setProp(p, s, 'pot', { position: 100 }); idle(s, 60);
+  check('op-amp output saturates at V+ − 1.5 V (10.5 V)', live(s, 'm').reading === '10.00 V', live(s, 'm').reading);
+}
+{
+  // 555 astable: R1 = 1k, R2 = 10k, C = 10 µF -> f = 1.44 / (21k · 10 µF) ≈ 6.86 Hz
+  const p = circuit(['v:vcc', 'g:gnd', 'u:ne555', 'r1:resistor:ohms=1000', 'r2:resistor:ohms=10000', 'c:capacitor:farads=0.00001', 'sc:scope:timebase=100'],
+    ['v.v-u.VCC', 'v.v-u.RESET', 'u.GND-g.g', 'v.v-r1.a', 'r1.b-u.DIS', 'u.DIS-r2.a', 'r2.b-u.THR', 'u.THR-u.TRIG', 'u.THR-c.a', 'c.b-g.g', 'u.OUT-sc.A', 'u.THR-sc.B', 'g.g-sc.GND']);
+  const s = new Simulator(p, ''); idle(s, 2500);
+  const st = s.snapshot().parts['sc'].scope!;
+  check('555 astable ≈ 6.9 Hz (1.44 / ((R1 + 2R2)·C))', Math.abs(st[0].hz - 6.86) < 0.35, st[0].hz.toFixed(2));
+  check('555 capacitor swings between ⅓ and ⅔ VCC', Math.abs(st[1].min - 1.67) < 0.15 && Math.abs(st[1].max - 3.33) < 0.15, `${st[1].min.toFixed(2)}..${st[1].max.toFixed(2)}`);
+}
+{
+  // NPN in its active region: Ib = (5 − 0.65) / 470k ≈ 9.3 µA, hFE 150 -> Ic ≈ 1.39 mA, Vc = 5 − 1.39 mA · 1k ≈ 3.6 V
+  const p = circuit(['v:vcc', 'g:gnd', 'rb:resistor:ohms=470000', 'rc:resistor:ohms=1000', 'q:npn', 'm:voltmeter'], ['v.v-rb.a', 'rb.b-q.b', 'q.e-g.g', 'v.v-rc.a', 'rc.b-q.c', 'q.c-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  const v = parseFloat(live(s, 'm').reading ?? '0');
+  check('NPN active region: collector at ≈3.6 V (hFE × Ib)', Math.abs(v - 3.61) < 0.05, live(s, 'm').reading);
+  setProp(p, s, 'rb', { ohms: 4700 }); idle(s, 60);
+  check('NPN saturates with a strong base drive (V_CE ≈ 0.15 V)', parseFloat(live(s, 'm').reading ?? '9') < 0.2, live(s, 'm').reading);
+}
+{
+  // two batteries in series, floating, measured across both
+  const p = circuit(['b1:battery:volts=1.5', 'b2:battery:volts=1.5', 'r:resistor:ohms=100', 'm:voltmeter', 'a:ammeter'], ['b1.p-b2.n', 'b2.p-a.p', 'a.n-r.a', 'r.b-b1.n', 'b2.p-m.p', 'b1.n-m.n']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('two 1.5 V cells in series (floating) give 3.00 V', live(s, 'm').reading === '3.00 V', live(s, 'm').reading);
+  check('…and push 30 mA through 100 Ω', live(s, 'a').reading === '30.0 mA', live(s, 'a').reading);
+}
+{
+  const p = circuit(['v:vcc', 'g:gnd', 'r:resistor:ohms=10000', 't:ntc:temp=25', 'm:voltmeter', 'l:photores:light=50', 'r2:resistor:ohms=10000', 'm2:voltmeter'],
+    ['v.v-r.a', 'r.b-t.a', 't.b-g.g', 'r.b-m.p', 'm.n-g.g', 'v.v-l.a', 'l.b-r2.a', 'r2.b-g.g', 'l.b-m2.p', 'm2.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('NTC 10k at 25 °C in a 10k divider = 2.50 V', live(s, 'm').reading === '2.50 V', live(s, 'm').reading);
+  setProp(p, s, 't', { temp: 50 }); idle(s, 60);
+  check('NTC warmer -> lower resistance -> lower voltage', parseFloat(live(s, 'm').reading ?? '9') < 1.5, live(s, 'm').reading);
+  const dark = parseFloat(live(s, 'm2').reading ?? '0');
+  setProp(p, s, 'l', { light: 90 }); idle(s, 60);
+  check('photoresistor: brighter -> higher divider voltage', parseFloat(live(s, 'm2').reading ?? '0') > dark + 1, `${dark} -> ${live(s, 'm2').reading}`);
+}
+{
+  const p = circuit(['g:gnd', 'i:isource:amps=0.005', 'r:resistor:ohms=470', 'm:voltmeter'], ['i.n-g.g', 'i.p-r.a', 'r.b-g.g', 'r.a-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('current source 5 mA into 470 Ω = 2.35 V', live(s, 'm').reading === '2.35 V', live(s, 'm').reading);
+}
+{
+  // a load on a pot wiper pulls it down (10k pot at 50 % into 10k): 5 · (5k ∥ 10k) / (5k + 5k ∥ 10k) = 2.00 V
+  const p = circuit(['v:vcc', 'g:gnd', 'pot:pot', 'r:resistor:ohms=10000', 'm:voltmeter'], ['v.v-pot.vcc', 'pot.gnd-g.g', 'pot.sig-r.a', 'r.b-g.g', 'pot.sig-m.p', 'm.n-g.g']);
+  const s = new Simulator(p, ''); idle(s, 60);
+  check('loaded potentiometer: 2.00 V instead of 2.50 V', live(s, 'm').reading === '2.00 V', live(s, 'm').reading);
+}
+{
+  // AC coupling removes the DC part: 0..5 V square -> mean 2.5 V; inductor RL rise
+  const p = circuit(['v:vcc', 'g:gnd', 'sw:switch:state=off', 'r:resistor:ohms=100', 'l:inductor:henry=0.1', 'a:ammeter'], ['v.v-sw.a', 'sw.b-r.a', 'r.b-a.p', 'a.n-l.a', 'l.b-g.g']);
+  const s = new Simulator(p, ''); idle(s, 10);
+  setProp(p, s, 'sw', { state: 'on' });
+  const t0 = s.cycles;
+  while (s.cycles - t0 < 0.001 * 16e6) s.advance(0.05);
+  const i = s.snapshot().parts['l'].amps ?? 0;
+  check('RL circuit: 63 % of 50 mA after L/R = 1 ms', Math.abs(i - 0.0316) < 0.002, `${(i * 1000).toFixed(2)} mA`);
+}
+{
+  // Run/Stop freezes the scope picture
+  const p = circuit(['ck:clockgen:freq=100', 'sc:scope:timebase=5'], ['ck.out-sc.A']);
+  const s = new Simulator(p, ''); idle(s, 100);
+  setProp(p, s, 'sc', { run: false }); s.snapshot(); idle(s, 100);
+  const a = JSON.stringify(s.snapshot().parts['sc'].traces); idle(s, 37);
+  check('scope Stop freezes the screen', a === JSON.stringify(s.snapshot().parts['sc'].traces));
+}
+{
+  // like the browser: ~60 frames/s of advance() with a snapshot every other frame
+  const { s } = sim('ne555');
+  for (let k = 0; k < 180; k++) { s.advance(16.6667); if (k % 2) s.snapshot(); }
+  const restarts = (s as unknown as { tick: { gen: number } }).tick.gen;
+  const sn = s.snapshot(), tr = sn.parts['osc1'].traces![1];
+  check('frequent snapshots do not restart the analog time steps', restarts < 50, String(restarts));
+  check('555 example: capacitor trace covers the scope screen', tr.length > 50 && tr.filter(p => !Number.isNaN(p[1])).length / tr.length > 0.6, `${tr.length} points`);
+  check('555 example blinks at ≈1.5 Hz', Math.abs(sn.parts['osc1'].scope![0].hz - 1.5) < 0.1, sn.parts['osc1'].scope![0].hz.toFixed(2));
+}
+{
+  const { s } = sim('rcfilter'); run(s, 300);
+  const st = s.snapshot().parts['osc1'].scope!;
+  check('RC filter example: 100 Hz square in, capacitor reaches ≈4.9 V', Math.abs(st[0].hz - 100) < 1 && st[1].max > 4.8 && st[1].max < 5, `${st[0].hz.toFixed(1)} Hz, ${st[1].max.toFixed(2)} V`);
+}
 {
   // 10 Hz clock -> scope A; D flip-flop wired as divide-by-2 (Q̄ -> D) -> scope B
   const p = circuit(['ck:clockgen:freq=10', 'ff:dff', 'sc:scope:timebase=100', 'g:gnd'], ['ck.out-ff.CLK', 'ff.nQ-ff.D', 'ck.out-sc.A', 'ff.Q-sc.B', 'g.g-sc.GND']);

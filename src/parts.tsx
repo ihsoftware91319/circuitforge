@@ -614,75 +614,187 @@ function drawClock(c: DrawCtx): ReactNode {
     </g>
   );
 }
-const SCOPE_COLORS = ['#ffd43b', '#4dabf7', '#ff6b6b', '#69db7c'];
-const SCOPE_CH = ['A', 'B', 'C', 'D'];
-const fmtHz = (hz: number) => (hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${hz.toFixed(hz < 10 ? 2 : 1)} Hz`);
-function drawScope(c: DrawCtx): ReactNode {
-  const sx = 28, sy = 8, sw = c.w - 34, sh = c.h - 26, lane = sh / 4;
+export const SCOPE_COLORS = ['#ffd43b', '#4dabf7', '#ff6b6b', '#69db7c'];
+export const SCOPE_CH = ['A', 'B', 'C', 'D'];
+export const fmtHz = (hz: number) => (hz >= 1e6 ? `${+(hz / 1e6).toFixed(3)} MHz` : hz >= 1000 ? `${+(hz / 1000).toFixed(hz >= 1e4 ? 2 : 3)} kHz` : `${+hz.toFixed(hz < 10 ? 3 : hz < 100 ? 2 : 1)} Hz`);
+export const fmtV = (v: number) => { const a = Math.abs(v); return a >= 1 || a === 0 ? `${v.toFixed(2)} V` : `${(v * 1000).toFixed(a >= 0.1 ? 0 : 1)} mV`; };
+/** time per division, given in ms */
+export const fmtDiv = (ms: number) => (ms >= 1000 ? `${ms / 1000} s` : ms >= 1 ? `${ms} ms` : ms >= 0.001 ? `${+(ms * 1000).toFixed(3)} µs` : `${+(ms * 1e6).toFixed(0)} ns`);
+export const SCOPE_TIMEBASES = ['0.001', '0.002', '0.005', '0.01', '0.02', '0.05', '0.1', '0.2', '0.5', '1', '2', '5', '10', '20', '50', '100', '200', '500', '1000'];
+export const SCOPE_VDIVS = ['0.01', '0.02', '0.05', '0.1', '0.2', '0.5', '1', '2', '5', '10', '20'];
+
+/**
+ * Oscilloscope screen: 10 × 8 divisions. "overlay" draws every channel on one graticule with its own
+ * volts/div and position (like a bench scope); "split" gives each enabled channel its own lane.
+ * The drawing scales with c.w / c.h, so the bottom panel reuses it for the large view.
+ */
+export function drawScope(c: DrawCtx): ReactNode {
+  const big = c.w > 400;
+  const fs = big ? 11 : 6.5;
+  const left = c.pins.length ? 30 : 8, top = big ? 24 : 15, bot = big ? 26 : 18;
+  const sx = left, sy = top, sw = c.w - left - 6, sh = c.h - top - bot;
   const tr = c.live.traces ?? [];
   const stats = c.live.scope ?? [];
   const tb = parseFloat(c.props.timebase) || 10;
-  const trig = String(c.props.trigger ?? 'A');
+  const legacySplit = c.props.display === undefined && SCOPE_CH.every(ch => c.props[`ch${ch}`] !== false);
+  const split = c.props.display === 'split' || legacySplit;
+  const on = SCOPE_CH.map(ch => c.props[`ch${ch}`] !== false);
+  const lanes = SCOPE_CH.map((_, i) => i).filter(i => on[i]);
+  const divW = sw / 10, divH = sh / 8;
+  const clampY = (y: number, y0: number, y1: number) => Math.max(y0 + 0.8, Math.min(y1 - 0.8, y));
+  // per channel: volts -> screen y
+  const yOf = (ch: number): ((v: number) => number) => {
+    const name = SCOPE_CH[ch];
+    const vdiv = parseFloat(c.props[`vdiv${name}`]) || 2;
+    const ac = c.props[`coup${name}`] === 'AC';
+    const mean = stats[ch]?.mean ?? 0;
+    if (split) {
+      const k = lanes.indexOf(ch), lh = sh / Math.max(1, lanes.length), y0 = sy + k * lh, y1 = y0 + lh;
+      const pxPerV = (lh * 0.8) / (2.5 * vdiv);
+      const base = ac ? (y0 + y1) / 2 : y1 - lh * 0.1;
+      return v => clampY(base - (ac ? v - mean : v) * pxPerV, y0, y1);
+    }
+    const pos = parseFloat(c.props[`pos${name}`] ?? SCOPE_POS[ch]) || 0;
+    return v => clampY(sy + sh / 2 - ((ac ? v - mean : v) / vdiv + pos) * divH, sy, sy + sh);
+  };
+  const trig = c.live.trig;
+  const trigName = SCOPE_CH[trig?.ch ?? -1];
+  const status = c.props.run === false ? 'STOP' : !trigName ? 'FREE' : trig?.triggered ? "TRIG'D" : c.props.trigmode === 'normal' ? 'WAIT' : 'AUTO';
   return (
     <g>
-      <rect width={c.w} height={c.h} rx={6} fill="#3a3f47" stroke="#111" strokeWidth={1.5} />
-      <rect x={sx} y={sy} width={sw} height={sh} fill="#071a12" stroke="#000" />
-      {SCOPE_CH.map((ch, i) => {
-        const y0 = sy + lane * i, mid = y0 + lane / 2;
-        return (
-          <g key={ch}>
-            {Array.from({ length: 5 }, (_, k) => <line key={k} x1={sx + (k * sw) / 4} y1={y0} x2={sx + (k * sw) / 4} y2={y0 + lane} stroke="#102e21" strokeWidth={0.5} />)}
-            <line x1={sx} y1={mid} x2={sx + sw} y2={mid} stroke="#14382a" strokeWidth={0.6} />
-            <line x1={sx} y1={i ? y0 : y0} x2={sx + sw} y2={y0} stroke="#1d4d39" strokeWidth={0.9} />
-          </g>
-        );
-      })}
+      <rect width={c.w} height={c.h} rx={6} fill="#30353d" stroke="#111" strokeWidth={1.5} />
+      <rect x={sx} y={sy} width={sw} height={sh} fill="#06140e" stroke="#000" />
+      {/* graticule */}
+      {Array.from({ length: 11 }, (_, k) => <line key={`v${k}`} x1={sx + k * divW} y1={sy} x2={sx + k * divW} y2={sy + sh} stroke={k === 5 ? '#1f4d39' : '#123526'} strokeWidth={k === 5 ? 0.8 : 0.5} />)}
+      {split
+        ? lanes.map((_, k) => <line key={`l${k}`} x1={sx} y1={sy + (k * sh) / lanes.length} x2={sx + sw} y2={sy + (k * sh) / lanes.length} stroke="#1f4d39" strokeWidth={0.8} />)
+        : Array.from({ length: 9 }, (_, k) => <line key={`h${k}`} x1={sx} y1={sy + k * divH} x2={sx + sw} y2={sy + k * divH} stroke={k === 4 ? '#1f4d39' : '#123526'} strokeWidth={k === 4 ? 0.8 : 0.5} />)}
+      {/* traces */}
       {tr.map((pts, ch) => {
-        const name = SCOPE_CH[ch];
-        if (c.props[`ch${name}`] === false) return null;
-        if (!pts.length) return null;
-        const vdiv = parseFloat(c.props[`vdiv${name}`]) || 2;
-        const ac = c.props[`coup${name}`] === 'AC';
-        const y0 = sy + lane * ch, mid = y0 + lane / 2, bottom = y0 + lane - 2;
-        const pxPerV = (lane - 8) / (2.5 * vdiv);
-        const mean = stats[ch]?.mean ?? 0;
-        const y = (v: number) => {
-          const val = ac ? v - mean : v;
-          const py = ac ? mid - val * pxPerV : bottom - val * pxPerV;
-          return Math.max(y0 + 1.5, Math.min(y0 + lane - 1, py));
-        };
-        // floating (unconnected) stretches are left blank instead of being drawn as 0 V
-        let d = '', prevOk = false;
-        pts.forEach(([x, v]) => {
-          const px = sx + x * sw;
-          if (Number.isNaN(v)) { prevOk = false; return; }
-          const py = y(v);
-          d += prevOk ? ` H${px.toFixed(1)} V${py.toFixed(1)}` : ` M${px.toFixed(1)} ${py.toFixed(1)}`;
-          prevOk = true;
-        });
-        return d ? <path key={ch} d={d} fill="none" stroke={SCOPE_COLORS[ch]} strokeWidth={1.4} /> : null;
+        if (!on[ch] || !pts.length) return null;
+        const y = yOf(ch);
+        let d = '', pen = false;
+        for (const [x, v] of pts) {
+          if (Number.isNaN(v)) { pen = false; continue; }
+          const px = sx + Math.max(0, Math.min(1, x)) * sw, py = y(v);
+          d += `${pen ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)}`;
+          pen = true;
+        }
+        return d ? <path key={ch} d={d} fill="none" stroke={SCOPE_COLORS[ch]} strokeWidth={big ? 1.6 : 1.2} strokeLinejoin="round" /> : null;
       })}
-      {SCOPE_CH.map((ch, i) => {
-        const on = c.props[`ch${ch}`] !== false;
-        const y0 = sy + lane * i;
-        const vdiv = parseFloat(c.props[`vdiv${ch}`]) || 2;
-        const ac = c.props[`coup${ch}`] === 'AC';
-        const st = stats[i];
-        const info = on ? `${ac ? 'AC ' : ''}${vdiv} V/div${st && st.vpp > 0.01 ? ` · ${st.vpp.toFixed(2)} Vpp` : ''}${st && st.hz > 0 ? ` · ${fmtHz(st.hz)}` : ''}` : 'off';
-        return (
-          <g key={ch} opacity={on ? 1 : 0.4}>
-            <text x={sx + 4} y={y0 + lane / 2 + 2.5} fontSize={8} fontWeight={700} fill={SCOPE_COLORS[i]} fontFamily={MONO}>{ch}</text>
-            <text x={sx + sw - 3} y={y0 + lane - 3.5} textAnchor="end" fontSize={6.2} fill={on ? SCOPE_COLORS[i] : '#868e96'} fontFamily={MONO}>{info}</text>
-          </g>
-        );
+      {/* ground markers */}
+      {SCOPE_CH.map((name, ch) => {
+        if (!on[ch]) return null;
+        const gy = yOf(ch)(c.props[`coup${name}`] === 'AC' ? stats[ch]?.mean ?? 0 : 0);
+        const m = big ? 7 : 4.5;
+        return <g key={`g${ch}`}><path d={`M${sx - m - 1} ${gy - m * 0.7} L${sx - 1} ${gy} L${sx - m - 1} ${gy + m * 0.7} Z`} fill={SCOPE_COLORS[ch]} /><text x={sx - m - 2} y={gy + fs * 0.35} textAnchor="end" fontSize={fs} fontWeight={700} fill={SCOPE_COLORS[ch]} fontFamily={MONO}>{name}</text></g>;
       })}
-      <text x={sx} y={c.h - 6} fontSize={7.5} fill="#ced4da" fontFamily={MONO}>{tb} ms/div</text>
-      <text x={sx + sw} y={c.h - 6} textAnchor="end" fontSize={7.5} fill="#adb5bd" fontFamily={MONO}>trig {trig}{trig === 'Auto' ? '' : ' ↑'}</text>
-      <text x={11} y={c.h - 6} fontSize={6.5} fill="#adb5bd">GND</text>
-      <text x={sx + sw / 2} y={c.h - 6} textAnchor="middle" fontSize={7} fill="#ffd43b" fontFamily={MONO}>{c.live.reading ?? ''}</text>
+      {/* trigger point and level */}
+      {trigName && on[trig!.ch] && <path d={`M${sx + sw * trig!.x - 3} ${sy} L${sx + sw * trig!.x + 3} ${sy} L${sx + sw * trig!.x} ${sy + 4} Z`} fill="#fd7e14" />}
+      {trigName && on[trig!.ch] && Number.isFinite(trig!.level) && (() => { const ly = yOf(trig!.ch)(trig!.level); return <path d={`M${sx + sw + 4} ${ly - 3} L${sx + sw} ${ly} L${sx + sw + 4} ${ly + 3} Z`} fill="#fd7e14" />; })()}
+      {/* measurements */}
+      {lanes.map((ch, k) => {
+        // only the channels that are on, spread over the width so the texts never overlap
+        const st = stats[ch], name = SCOPE_CH[ch];
+        const txt = !st || (st.vpp === 0 && st.max === 0) ? `${name} —` : `${name} ${fmtV(st.vpp)}pp${st.hz > 0 ? ` ${fmtHz(st.hz)}` : ` ${fmtV(st.mean)}`}`;
+        return <text key={`m${ch}`} x={sx + (k * sw) / Math.max(2, lanes.length)} y={sy - (big ? 8 : 4)} fontSize={fs} fill={SCOPE_COLORS[ch]} fontFamily={MONO}>{txt}</text>;
+      })}
+      {/* settings line */}
+      <text x={sx} y={c.h - (big ? 8 : 6)} fontSize={fs} fill="#ced4da" fontFamily={MONO}>
+        {fmtDiv(tb)}/div{SCOPE_CH.filter((_, i) => on[i]).map(n => `  ${n} ${fmtV(parseFloat(c.props[`vdiv${n}`]) || 2).replace(' ', '')}${c.props[`coup${n}`] === 'AC' ? '~' : ''}`).join('')}
+      </text>
+      <text x={sx + sw} y={c.h - (big ? 8 : 6)} textAnchor="end" fontSize={fs} fill={status === 'STOP' ? '#ff6b6b' : status === 'WAIT' ? '#fd7e14' : '#adb5bd'} fontFamily={MONO}>
+        {trigName ? `${trigName}${c.props.slope === 'falling' ? '↓' : '↑'}${Number.isFinite(trig?.level) ? ` ${fmtV(trig!.level)}` : ''} ` : ''}{status}
+      </text>
+      {c.pins.length > 0 && c.pins.map(p => <text key={p.id} x={4} y={p.y - 3} fontSize={6} fill={p.id === 'GND' ? '#adb5bd' : SCOPE_COLORS[SCOPE_CH.indexOf(p.id)]} fontFamily={MONO}>{p.name}</text>)}
     </g>
   );
 }
+/** default vertical positions (divisions above the centre) for overlay mode */
+export const SCOPE_POS = [1, -3, -1, 3];
+
+function drawFuncGen(c: DrawCtx): ReactNode {
+  const wave = String(c.props.wave ?? 'sine');
+  const f = +c.props.freq || 1000;
+  const path = wave === 'square' ? 'M8 30 h6 v-14 h10 v14 h10 v-14 h6' : wave === 'triangle' ? 'M8 30 l8 -14 l8 14 l8 -14 l8 14' : wave === 'sawtooth' ? 'M8 30 l14 -14 v14 l14 -14 v14' : 'M8 23 q5 -14 10 0 t10 0 t10 0 t10 0';
+  return (
+    <g>
+      <rect width={c.w} height={c.h} rx={5} fill="#2b2f36" stroke="#000" strokeWidth={1.5} />
+      <rect x={5} y={6} width={c.w - 22} height={30} rx={2} fill="#0b2a1c" stroke="#000" />
+      <path d={path} fill="none" stroke="#69db7c" strokeWidth={1.5} transform="scale(0.95)" />
+      <text x={8} y={c.h - 10} fontSize={7.5} fill="#e9ecef" fontFamily={MONO}>{fmtHz(f)}</text>
+      <text x={8} y={c.h - 2} fontSize={6} fill="#adb5bd" fontFamily={MONO}>{`${+(+c.props.amp || 0).toFixed(2)}Vpk ${+c.props.offset ? `${+(+c.props.offset).toFixed(2)}V` : ''}`}</text>
+      <text x={c.w - 4} y={22} textAnchor="end" fontSize={6} fill="#ffd43b" fontFamily={MONO}>OUT</text>
+      <text x={c.w - 4} y={42} textAnchor="end" fontSize={6} fill="#adb5bd" fontFamily={MONO}>COM</text>
+    </g>
+  );
+}
+function drawAcSource({ props, w, h }: DrawCtx): ReactNode {
+  return (
+    <g>
+      {lead(w / 2, 0, w / 2, 10)}{lead(w / 2, h - 10, w / 2, h)}
+      <circle cx={w / 2} cy={h / 2} r={w / 2 - 2} fill="var(--canvas)" stroke={STROKE} strokeWidth={1.8} />
+      <path d={`M${w / 2 - 11} ${h / 2} q5.5 -12 11 0 t11 0`} fill="none" stroke={STROKE} strokeWidth={1.6} />
+      <text x={w + 2} y={h / 2 + 3} fontSize={7} fill={TEXT}>{`${props.vrms}V~`}</text>
+    </g>
+  );
+}
+function drawISource({ props, w, h }: DrawCtx): ReactNode {
+  return (
+    <g>
+      {lead(w / 2, 0, w / 2, 10)}{lead(w / 2, h - 10, w / 2, h)}
+      <circle cx={w / 2} cy={h / 2} r={w / 2 - 2} fill="var(--canvas)" stroke={STROKE} strokeWidth={1.8} />
+      <path d={`M${w / 2} ${h / 2 + 10} V${h / 2 - 8} M${w / 2 - 5} ${h / 2 - 3} L${w / 2} ${h / 2 - 10} L${w / 2 + 5} ${h / 2 - 3}`} fill="none" stroke={STROKE} strokeWidth={1.8} />
+      <text x={w + 2} y={h / 2 + 3} fontSize={7} fill={TEXT}>{formatSI(+props.amps, 'A')}</text>
+    </g>
+  );
+}
+function drawAmmeter(c: DrawCtx): ReactNode {
+  return (
+    <g>
+      <rect width={c.w} height={c.h} rx={6} fill="#4dabf7" stroke="#1864ab" />
+      <rect x={8} y={8} width={c.w - 16} height={22} rx={2} fill="#c6d8b6" stroke="#556" />
+      <text x={c.w - 12} y={24} textAnchor="end" fontSize={11} fontFamily={MONO} fill="#111">{c.live.reading ?? '— A'}</text>
+      <text x={20} y={c.h - 4} textAnchor="middle" fontSize={7} fill="#c00">+</text>
+      <text x={60} y={c.h - 4} textAnchor="middle" fontSize={7} fill="#111">−</text>
+      <text x={c.w / 2} y={c.h - 14} textAnchor="middle" fontSize={7} fontWeight={700} fill="#0b3d6b">A</text>
+    </g>
+  );
+}
+function drawPhotores({ w, h, props }: DrawCtx): ReactNode {
+  const l = Math.max(0, Math.min(100, +props.light)) / 100;
+  return (
+    <g>
+      {lead(0, h / 2, 12, h / 2)}{lead(w - 12, h / 2, w, h / 2)}
+      <rect x={12} y={2} width={w - 24} height={h - 4} rx={8} fill={`rgb(${200 + 40 * l},${120 + 60 * l},60)`} stroke="#7a4a1a" />
+      <path d={`M16 ${h / 2} h4 l3 -4 l3 8 l3 -8 l3 8 l3 -8 l3 4 h${w - 58}`} fill="none" stroke="#5c2d0b" strokeWidth={1.2} />
+    </g>
+  );
+}
+function drawOpamp(c: DrawCtx): ReactNode {
+  const { w, h } = c;
+  return (
+    <g>
+      {lead(0, 20, 14, 20)}{lead(0, 40, 14, 40)}{lead(w - 14, 30, w, 30)}{lead(w / 2, 0, w / 2, 14)}{lead(w / 2, h - 14, w / 2, h)}
+      <path d={`M14 6 L${w - 14} 30 L14 54 Z`} fill="var(--canvas)" stroke={STROKE} strokeWidth={1.8} strokeLinejoin="round" />
+      <text x={18} y={23} fontSize={10} fill={TEXT} fontFamily={MONO}>−</text>
+      <text x={18} y={44} fontSize={10} fill={TEXT} fontFamily={MONO}>+</text>
+      <text x={w / 2 + 3} y={9} fontSize={6} fill={TEXT} fontFamily={MONO}>V+</text>
+      <text x={w / 2 + 3} y={h - 3} fontSize={6} fill={TEXT} fontFamily={MONO}>V−</text>
+    </g>
+  );
+}
+function drawRail(c: DrawCtx): ReactNode {
+  const { w, h } = c;
+  const v = +c.props.volts;
+  return (
+    <g stroke={STROKE} strokeWidth={2} strokeLinecap="round">
+      <line x1={w / 2} y1={h} x2={w / 2} y2={8} /><line x1={3} y1={8} x2={w - 3} y2={8} />
+      <text x={w / 2} y={4} textAnchor="middle" fontSize={7.5} fill={TEXT} stroke="none" fontWeight={600} transform={up(c, w / 2, 4)}>{`${v > 0 ? '+' : ''}${+v.toFixed(2)}V`}</text>
+    </g>
+  );
+}
+
 function drawFF(title: string) {
   return (c: DrawCtx): ReactNode => (
     <g>
@@ -754,6 +866,8 @@ function drawBattery({ props, w, h }: DrawCtx): ReactNode {
 
 // ---------------------------------------------------------------- props
 const RES_PROP: PropDef = { key: 'ohms', label: 'Resistance', type: 'si', unit: 'Ω', help: 'Accepts 220, 4.7k, 1M …' };
+const POWER_PROP: PropDef = { key: 'power', label: 'Power rating', type: 'select', options: ['0.125', '0.25', '0.5', '1', '2', '5', '10'], unit: 'W', help: 'Warns while running when the resistor dissipates more than this' };
+const VF_PROP: PropDef = { key: 'vf', label: 'Forward voltage', type: 'range', min: 0.1, max: 1.5, step: 0.05, unit: ' V' };
 const range = (key: string, label: string, min: number, max: number, unit = '', step = 1): PropDef => ({ key, label, type: 'range', min, max, step, unit });
 const pct = (key: string, label: string) => range(key, label, 0, 100, '%');
 const pctLabel = (k: string) => (p: Record<string, any>) => `${Math.round(+p[k])}%`;
@@ -832,75 +946,78 @@ export const PART_LIST: PartDef[] = [
     tags: ['ohm', 'pullup', 'pull-down', 'current limit', 'resistance'],
     description: 'Fixed resistor. Limits current; also works as a pull-up / pull-down.',
     w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
-    props: [RES_PROP], defaults: { ohms: 220 }, label: p => formatSI(+p.ohms, 'Ω'), draw: drawResistor,
+    props: [RES_PROP, POWER_PROP], defaults: { ohms: 220, power: '0.25' }, label: p => formatSI(+p.ohms, 'Ω'), draw: drawResistor,
   },
   {
     type: 'pot', name: 'Potentiometer', prefix: 'POT', category: PASS, sim: true,
     tags: ['analog', 'knob', 'variable resistor', 'trimmer', 'dial', 'adc'],
-    description: '3-terminal variable resistor. The wiper voltage follows the position.',
+    description: '3-terminal variable resistor (VCC–SIG–GND). Total resistance and taper are settable; the wiper divides it by the position, so a load on SIG pulls the voltage down like a real pot.',
     w: 60, h: 40, pins: [pin('gnd', 'GND', 10, 40, 'passive'), pin('sig', 'SIG', 30, 40, 'analog'), pin('vcc', 'VCC', 50, 40, 'passive')],
-    props: [pct('position', 'Position')], defaults: { position: 50 }, label: pctLabel('position'), draw: drawPot,
+    props: [pct('position', 'Position'), { ...RES_PROP, label: 'Total resistance' }, { key: 'taper', label: 'Taper', type: 'select', options: ['linear', 'log'] }],
+    defaults: { position: 50, ohms: 10000, taper: 'linear' }, label: p => `${formatSI(+p.ohms, 'Ω')} ${Math.round(+p.position)}%`, draw: drawPot,
   },
   {
     type: 'slidepot', name: 'Slide Potentiometer', prefix: 'POT', category: PASS, sim: true,
     tags: ['fader', 'slider', 'analog', 'linear', 'variable resistor'],
     description: 'Linear fader. Wiper voltage follows the slider position.',
     w: 100, h: 40, pins: [pin('gnd', 'GND', 10, 40, 'passive'), pin('sig', 'SIG', 50, 40, 'analog'), pin('vcc', 'VCC', 90, 40, 'passive')],
-    props: [pct('position', 'Position')], defaults: { position: 50 }, label: pctLabel('position'), draw: drawSlidePot,
+    props: [pct('position', 'Position'), { ...RES_PROP, label: 'Total resistance' }], defaults: { position: 50, ohms: 10000 }, label: pctLabel('position'), draw: drawSlidePot,
   },
   {
     type: 'diode', name: 'Diode 1N4148', prefix: 'D', category: PASS, sim: true,
     tags: ['rectifier', 'flyback', '1n4007', 'one way', 'protection'],
-    description: 'Conducts anode → cathode only (≈0.7 V drop).',
+    description: 'Conducts anode → cathode only (forward drop settable, 0.7 V for silicon).',
     w: 60, h: 20, pins: [pin('a', 'A', 0, 10, 'passive'), pin('k', 'K', 60, 10, 'passive')],
-    props: [], defaults: {}, draw: drawDiode,
+    props: [VF_PROP], defaults: { vf: 0.7 }, draw: drawDiode,
   },
   {
     type: 'schottky', name: 'Schottky Diode 1N5819', prefix: 'D', category: PASS, sim: true,
     tags: ['rectifier', 'low drop', 'flyback', 'protection', 'reverse polarity', 'sb140'],
     description: 'Conducts anode → cathode only, with a low ≈0.3 V drop.',
     w: 60, h: 20, pins: [pin('a', 'A', 0, 10, 'passive'), pin('k', 'K', 60, 10, 'passive')],
-    props: [], defaults: {}, draw: drawDiodeBody('#2b4a7a', '#e5e5e5'),
+    props: [VF_PROP], defaults: { vf: 0.3 }, draw: drawDiodeBody('#2b4a7a', '#e5e5e5'),
   },
   {
-    type: 'zener', name: 'Zener Diode', prefix: 'D', category: PASS, sim: false,
+    type: 'zener', name: 'Zener Diode', prefix: 'D', category: PASS, sim: true,
     tags: ['voltage reference', 'regulator', 'clamp', '1n4733', 'breakdown', 'shunt'],
-    description: 'Drawing only – the reverse breakdown clamp needs the analog (SPICE) solver, planned.',
+    description: 'Forward like a diode; in reverse it conducts once the voltage reaches the Zener voltage, so with a series resistor it clamps a node (cathode to the positive side).',
     w: 60, h: 20, pins: [pin('a', 'A', 0, 10, 'passive'), pin('k', 'K', 60, 10, 'passive')],
-    props: [{ key: 'volts', label: 'Zener voltage', type: 'select', options: ['3.3', '5.1', '6.2', '9.1', '12'] }], defaults: { volts: '5.1' },
+    props: [{ key: 'volts', label: 'Zener voltage', type: 'select', options: ['2.7', '3.3', '3.9', '4.7', '5.1', '5.6', '6.2', '6.8', '8.2', '9.1', '10', '12', '15', '18', '24'], unit: 'V' }], defaults: { volts: '5.1' },
     label: p => `${p.volts} V`, draw: drawDiodeBody('#8a3a2e', '#222'),
   },
   {
-    type: 'elcap', name: 'Electrolytic Capacitor', prefix: 'C', category: PASS, sim: false,
-    tags: ['polarized', 'bulk', 'smoothing', 'filter', 'farad', 'cap', 'microfarad'],
-    description: 'Drawing only – polarized (long lead / + side to the higher voltage). Needs the analog solver, planned.',
+    type: 'elcap', name: 'Electrolytic Capacitor', prefix: 'C', category: PASS, sim: true,
+    tags: ['polarized', 'bulk', 'smoothing', 'filter', 'farad', 'cap', 'microfarad', 'rc', 'ripple'],
+    description: 'Polarised capacitor (+ to the higher voltage). Charges and discharges in simulated time – watch it on the oscilloscope. Warns when reversed or over its voltage rating.',
     w: 40, h: 20, pins: [pin('p', '+', 0, 10, 'passive'), pin('n', '−', 40, 10, 'passive')],
-    props: [{ key: 'farads', label: 'Capacitance', type: 'si', unit: 'F' }], defaults: { farads: 1e-4 }, label: p => formatSI(+p.farads, 'F'), draw: drawElcap,
+    props: [{ key: 'farads', label: 'Capacitance', type: 'si', unit: 'F' }, { key: 'vmax', label: 'Voltage rating', type: 'select', options: ['6.3', '10', '16', '25', '35', '50', '63', '100'], unit: 'V' }],
+    defaults: { farads: 1e-4, vmax: '25' }, label: p => formatSI(+p.farads, 'F'), draw: drawElcap,
   },
   {
-    type: 'fuse', name: 'Fuse', prefix: 'F', category: PASS, sim: false,
+    type: 'fuse', name: 'Fuse', prefix: 'F', category: PASS, sim: true,
     tags: ['protection', 'overcurrent', 'glass fuse', 'ptc', 'polyfuse', 'safety'],
-    description: 'Drawing only – current limiting is not modelled.',
+    description: 'Conducts (50 mΩ) until the current exceeds its rating, then blows open. Restart the simulation to replace it.',
     w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
     props: [{ key: 'amps', label: 'Rating', type: 'si', unit: 'A' }], defaults: { amps: 1 }, label: p => formatSI(+p.amps, 'A'), draw: drawFuse,
   },
   {
-    type: 'ntc', name: 'NTC Thermistor', prefix: 'RT', category: PASS, sim: false,
-    tags: ['temperature', 'thermistor', 'sensor', 'ntc', '10k', 'heat', 'resistance'],
-    description: 'Drawing only – its resistance-vs-temperature divider needs the analog solver, planned. Use the LM35 or DHT22 for temperature in the simulator today.',
+    type: 'ntc', name: 'NTC Thermistor', prefix: 'RT', category: PASS, sim: true,
+    tags: ['temperature', 'thermistor', 'sensor', 'ntc', '10k', 'heat', 'resistance', 'divider'],
+    description: 'Resistance falls as it warms: R = R25·e^(B(1/T − 1/298 K)). Put it in a divider with a fixed resistor and read the middle with analogRead().',
     w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
-    props: [{ key: 'ohms', label: 'R at 25 °C', type: 'si', unit: 'Ω' }], defaults: { ohms: 10000 }, label: p => formatSI(+p.ohms, 'Ω'), draw: drawNtc,
+    props: [{ key: 'ohms', label: 'R at 25 °C', type: 'si', unit: 'Ω' }, range('beta', 'B constant', 2000, 5000, ' K', 10), range('temp', 'Temperature', -40, 150, ' °C', 0.5)],
+    defaults: { ohms: 10000, beta: 3950, temp: 25 }, label: p => `${formatSI(+p.ohms, 'Ω')} ${p.temp}°C`, draw: drawNtc,
   },
   {
-    type: 'capacitor', name: 'Capacitor', prefix: 'C', category: PASS, sim: false,
-    tags: ['decoupling', 'filter', 'farad', 'cap', 'electrolytic', 'ceramic'],
-    description: 'Drawing only – needs the analog (SPICE) solver, planned.',
+    type: 'capacitor', name: 'Capacitor', prefix: 'C', category: PASS, sim: true,
+    tags: ['decoupling', 'filter', 'farad', 'cap', 'ceramic', 'rc', 'low pass', 'high pass', 'timing'],
+    description: 'Non-polarised capacitor. Charges through resistors in simulated time (RC = time constant); blocks DC, passes changes.',
     w: 40, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 40, 10, 'passive')],
     props: [{ key: 'farads', label: 'Capacitance', type: 'si', unit: 'F' }], defaults: { farads: 1e-7 }, label: p => formatSI(+p.farads, 'F'), draw: drawCap,
   },
   {
-    type: 'inductor', name: 'Inductor', prefix: 'L', category: PASS, sim: false,
-    tags: ['coil', 'choke', 'henry'], description: 'Drawing only – needs the analog (SPICE) solver, planned.',
+    type: 'inductor', name: 'Inductor', prefix: 'L', category: PASS, sim: true,
+    tags: ['coil', 'choke', 'henry', 'rl', 'filter'], description: 'Current through it changes gradually (V = L·di/dt): a short for DC, resists fast changes.',
     w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
     props: [{ key: 'henry', label: 'Inductance', type: 'si', unit: 'H' }], defaults: { henry: 1e-5 }, label: p => formatSI(+p.henry, 'H'), draw: drawInductor,
   },
@@ -915,47 +1032,49 @@ export const PART_LIST: PartDef[] = [
   {
     type: 'npn', name: 'NPN Transistor 2N2222', prefix: 'Q', category: SEMI, sim: true,
     tags: ['bjt', 'switch', 'driver', 'bc547', '2n3904', 'amplifier'],
-    description: 'Switch model: C–E conducts when the base is ≥0.6 V above the emitter. Use a base resistor.',
+    description: 'Base–emitter junction ≈0.65 V; collector current = hFE × base current until it saturates (V_CE ≈ 0.15 V). Use a base resistor. Works as a switch or a small amplifier.',
     w: 60, h: 40, pins: [pin('e', 'E', 10, 40, 'passive'), pin('b', 'B', 30, 40), pin('c', 'C', 50, 40, 'passive')],
-    props: [], defaults: {}, draw: drawTo92('2N2222'),
+    props: [range('hfe', 'Current gain hFE', 10, 800)], defaults: { hfe: 150 }, draw: drawTo92('2N2222'),
   },
   {
     type: 'pnp', name: 'PNP Transistor 2N2907', prefix: 'Q', category: SEMI, sim: true,
     tags: ['bjt', 'switch', 'high side', 'bc557', '2n3906'],
-    description: 'Switch model: E–C conducts when the base is ≥0.6 V below the emitter.',
+    description: 'Emitter–base junction ≈0.65 V; current flows E → C (hFE × base current) when the base is pulled below the emitter. High-side switch.',
     w: 60, h: 40, pins: [pin('e', 'E', 10, 40, 'passive'), pin('b', 'B', 30, 40), pin('c', 'C', 50, 40, 'passive')],
-    props: [], defaults: {}, draw: drawTo92('2N2907'),
+    props: [range('hfe', 'Current gain hFE', 10, 800)], defaults: { hfe: 150 }, draw: drawTo92('2N2907'),
   },
   {
     type: 'nmos', name: 'N-MOSFET IRLZ44N', prefix: 'Q', category: SEMI, sim: true,
     tags: ['mosfet', 'transistor', 'fet', 'logic level', 'switch', 'irf520', '2n7000', 'power'],
-    description: 'Switch model: D–S conducts when the gate is ≥2 V above the source.',
+    description: 'D–S turns on (R_DS(on)) when the gate is at least the threshold above the source. Logic-level: drive the gate straight from a pin.',
     w: 60, h: 40, pins: [pin('g', 'G', 10, 40), pin('d', 'D', 30, 40, 'passive'), pin('s', 'S', 50, 40, 'passive')],
-    props: [], defaults: {}, draw: drawTo220('IRLZ44N'),
+    props: [range('vth', 'Gate threshold', 0.5, 6, ' V', 0.1), { key: 'rds', label: 'R DS(on)', type: 'si', unit: 'Ω' }], defaults: { vth: 2, rds: 0.022 }, draw: drawTo220('IRLZ44N'),
   },
   {
     type: 'pmos', name: 'P-MOSFET IRF9540', prefix: 'Q', category: SEMI, sim: true,
     tags: ['mosfet', 'transistor', 'fet', 'high side', 'switch', 'p-channel', 'irf4905', 'load switch'],
     description: 'Switch model: S–D conducts when the gate is ≥2 V below the source. Source goes to the supply (high-side switch). Legs left to right: G, D, S.',
     w: 60, h: 40, pins: [pin('g', 'G', 10, 40), pin('d', 'D', 30, 40, 'passive'), pin('s', 'S', 50, 40, 'passive')],
-    props: [], defaults: {}, draw: drawTo220('IRF9540'),
+    props: [range('vth', 'Gate threshold', 0.5, 6, ' V', 0.1), { key: 'rds', label: 'R DS(on)', type: 'si', unit: 'Ω' }], defaults: { vth: 2, rds: 0.2 }, draw: drawTo220('IRF9540'),
   },
   {
     type: 'pc817', name: 'Optocoupler PC817', prefix: 'U', category: SEMI, sim: true,
     tags: ['opto', 'optoisolator', 'isolation', 'galvanic', '4n25', 'photocoupler', 'ac817'],
-    description: 'Input LED (lights at ≥1.2 V, use a resistor) switches the output transistor: C–E conducts while the LED is on.',
+    description: 'Input LED (≈1.2 V, use a resistor) drives the output transistor: C → E can carry up to CTR × the LED current.',
     w: 40, h: 60, pins: [pin('a', 'A', 10, 0, 'passive'), pin('k', 'K', 30, 0, 'passive'), pin('c', 'C', 10, 60, 'passive'), pin('e', 'E', 30, 60, 'passive')],
-    props: [], defaults: {}, draw: module('PC817', '#2d3748', 'Opto'),
+    props: [range('ctr', 'Current transfer ratio', 20, 300, ' %')], defaults: { ctr: 100 }, draw: module('PC817', '#2d3748', 'Opto'),
   },
 
   // ------------------------------------------------ output
   {
     type: 'led', name: 'LED', prefix: 'LED', category: OUT, sim: true,
     tags: ['light', 'indicator', 'diode', 'lamp'],
-    description: 'Lights when the anode is ≥1.6 V above the cathode. PWM-averaged brightness. Needs a series resistor!',
+    description: 'Diode with a colour-dependent forward voltage (red 1.8 V … blue 2.7 V). Brightness follows the current (and PWM). Needs a series resistor: above its max current it burns out.',
     w: 20, h: 60, pins: [pin('a', 'Anode', 10, 0, 'passive'), pin('k', 'Cathode', 10, 60, 'passive')],
-    props: [{ key: 'color', label: 'Color', type: 'select', options: Object.keys(LED_COLORS) }],
-    defaults: { color: 'red' }, draw: drawLed,
+    props: [{ key: 'color', label: 'Color', type: 'select', options: Object.keys(LED_COLORS) },
+      { key: 'vf', label: 'Forward voltage', type: 'select', options: ['auto', '1.6', '1.8', '2.0', '2.2', '2.7', '3.0', '3.3'], unit: 'V', help: 'auto = typical for the colour' },
+      { key: 'imax', label: 'Burns above', type: 'si', unit: 'A', help: 'Maximum current, e.g. 30m, 50m' }],
+    defaults: { color: 'red', vf: 'auto', imax: 0.05 }, draw: drawLed,
   },
   {
     type: 'rgbled', name: 'RGB LED', prefix: 'LED', category: OUT, sim: true,
@@ -976,7 +1095,8 @@ export const PART_LIST: PartDef[] = [
     tags: ['bulb', 'incandescent', 'light', 'filament', 'indicator', 'load'],
     description: 'Incandescent bulb, either polarity. Glows from ≈60 % of its rated voltage, brightness follows the voltage / PWM. Drive it from a transistor or relay, not a GPIO pin.',
     w: 40, h: 60, pins: [pin('a', '1', 10, 60, 'passive'), pin('b', '2', 30, 60, 'passive')],
-    props: [{ key: 'rating', label: 'Rated voltage', type: 'select', options: ['5', '9', '12'] }], defaults: { rating: '5' }, label: p => `${p.rating} V`, draw: drawLamp,
+    props: [{ key: 'rating', label: 'Rated voltage', type: 'select', options: ['1.5', '3', '5', '6', '9', '12', '24'], unit: 'V' }, range('watts', 'Rated power', 0.1, 25, ' W', 0.1)],
+    defaults: { rating: '5', watts: 1 }, label: p => `${p.rating} V ${p.watts ?? 1} W`, draw: drawLamp,
   },
 
   // ------------------------------------------------ displays
@@ -1250,8 +1370,9 @@ export const PART_LIST: PartDef[] = [
   {
     type: 'dcmotor', name: 'DC Motor', prefix: 'M', category: ACT, sim: true,
     tags: ['motor', 'fan', 'wheel', 'robot', 'pwm', 'spin'],
-    description: 'Spins with speed and direction from the average voltage across it. Drive it through a transistor!',
-    w: 60, h: 60, pins: [pin('p', '+', 10, 60, 'passive'), pin('n', '−', 50, 60, 'passive')], props: [], defaults: {}, draw: drawMotor,
+    description: 'Spins with speed and direction from the average voltage across it (full speed at its rated voltage). The winding is a load resistance, so it needs a transistor or driver.',
+    w: 60, h: 60, pins: [pin('p', '+', 10, 60, 'passive'), pin('n', '−', 50, 60, 'passive')],
+    props: [range('rated', 'Rated voltage', 1.5, 24, ' V', 0.5), { key: 'ohms', label: 'Winding resistance', type: 'si', unit: 'Ω' }], defaults: { rated: 5, ohms: 10 }, draw: drawMotor,
   },
   {
     type: 'stepper', name: 'Stepper 28BYJ-48 + ULN2003', prefix: 'M', category: ACT, sim: true,
@@ -1290,14 +1411,14 @@ export const PART_LIST: PartDef[] = [
     tags: ['logicstate', 'toggle', 'source', 'input', '0 1', 'high low', 'proteus', 'digital'],
     description: 'Drives its pin to a steady 1 (5 V) or 0 (0 V). Click it while running to flip it.',
     w: 40, h: 40, pins: [pin('out', 'OUT', 40, 20)],
-    props: [{ key: 'state', label: 'State', type: 'select', options: ['0', '1'] }], defaults: { state: '0' },
+    props: [{ key: 'state', label: 'State', type: 'select', options: ['0', '1'] }, range('level', 'High level', 1, 15, ' V', 0.1)], defaults: { state: '0', level: 5 },
     draw: drawLogicState, input: (_, p) => ({ toggle: { state: p.state === '1' ? '0' : '1' } }),
   },
   {
     type: 'logictoggle', name: 'Logic Toggle (momentary)', prefix: 'L', category: TOOLS, sim: true,
     tags: ['logictoggle', 'momentary', 'pulse', 'source', 'push', 'proteus', 'digital'],
     description: 'Outputs 1 only while you hold the mouse on it, 0 otherwise.',
-    w: 40, h: 40, pins: [pin('out', 'OUT', 40, 20)], props: [], defaults: {},
+    w: 40, h: 40, pins: [pin('out', 'OUT', 40, 20)], props: [range('level', 'High level', 1, 15, ' V', 0.1)], defaults: { level: 5 },
     draw: drawLogicState, input: () => ({ momentary: 'btn' }),
   },
   {
@@ -1305,36 +1426,45 @@ export const PART_LIST: PartDef[] = [
     tags: ['clock', 'square wave', 'oscillator', 'pulse', 'frequency', 'signal generator', 'dclock'],
     description: 'Square wave (0 / 5 V) at the chosen frequency and duty cycle. Works with or without a microcontroller.',
     w: 60, h: 40, pins: [pin('out', 'OUT', 60, 20)],
-    props: [{ key: 'freq', label: 'Frequency', type: 'select', options: ['0.5', '1', '2', '5', '10', '50', '100', '500', '1000', '5000', '10000'], unit: 'Hz' }, range('duty', 'Duty cycle', 5, 95, '%'), range('amplitude', 'Amplitude', 1, 5, ' V', 0.1)],
-    defaults: { freq: '1', duty: 50, amplitude: 5 }, label: p => `${+p.freq >= 1000 ? +p.freq / 1000 + ' kHz' : p.freq + ' Hz'}`, draw: drawClock,
+    props: [{ key: 'freq', label: 'Frequency', type: 'si', unit: 'Hz', help: 'Any value: 0.5, 50, 2.5k, 100k …' }, range('duty', 'Duty cycle', 1, 99, '%'), range('amplitude', 'Amplitude', 0.1, 24, ' V', 0.1)],
+    defaults: { freq: 1, duty: 50, amplitude: 5 }, label: p => fmtHz(+p.freq), draw: drawClock,
   },
   {
     type: 'scope', name: 'Oscilloscope (4 ch)', prefix: 'OSC', category: INST, sim: true,
-    tags: ['oscilloscope', 'scope', 'waveform', 'signal', 'measure', 'frequency', 'virtual instrument', 'volts div', 'time div', 'coupling', 'trigger'],
-    description: 'Four live channels (A–D) referenced to GND. Per channel: on/off, DC/AC coupling and volts/div. Time/div and an edge trigger set the window; Vpp and frequency are measured for every channel.',
-    w: 240, h: 150, pins: [pin('A', 'A', 0, 30), pin('B', 'B', 0, 60), pin('C', 'C', 0, 90), pin('D', 'D', 0, 120), pin('GND', 'GND', 120, 150, 'gnd')],
+    tags: ['oscilloscope', 'scope', 'waveform', 'signal', 'measure', 'frequency', 'virtual instrument', 'volts div', 'time div', 'coupling', 'trigger', 'vpp', 'rms', 'duty'],
+    description: 'Four channels (A–D) referenced to GND on a 10 × 8 division screen. Per channel: on/off, DC/AC coupling, volts/div and position. Time/div from 1 µs to 1 s; edge trigger with source, slope, level (or automatic 50 %) and Auto/Normal mode; Run/Stop. Measures Vpp, mean, RMS, frequency and duty cycle. The Oscilloscope tab in the bottom panel shows it large.',
+    w: 320, h: 220, pins: [pin('A', 'A', 0, 40), pin('B', 'B', 0, 80), pin('C', 'C', 0, 120), pin('D', 'D', 0, 160), pin('GND', 'GND', 0, 200, 'gnd')],
     optional: ['B', 'C', 'D', 'GND'],
     props: [
-      { key: 'timebase', label: 'Time / div', type: 'select', options: ['0.05', '0.1', '0.2', '0.5', '1', '2', '5', '10', '20', '50', '100', '200', '500'], unit: 'ms' },
-      { key: 'trigger', label: 'Trigger source', type: 'select', options: ['A', 'B', 'C', 'D', 'Auto'], help: 'Rising edge at 2.5 V; Auto = free running' },
-      ...SCOPE_CH.flatMap(ch => ([
+      { key: 'timebase', label: 'Time / div', type: 'select', options: SCOPE_TIMEBASES, unit: 'ms' },
+      { key: 'run', label: 'Run (untick to freeze the screen)', type: 'bool' },
+      { key: 'display', label: 'Display', type: 'select', options: ['overlay', 'split'], help: 'overlay = one graticule, each channel with its own position; split = one lane per channel' },
+      { key: 'trigger', label: 'Trigger source', type: 'select', options: ['A', 'B', 'C', 'D', 'Off'], help: 'Off = free running' },
+      { key: 'slope', label: 'Trigger slope', type: 'select', options: ['rising', 'falling'] },
+      { key: 'trigmode', label: 'Trigger mode', type: 'select', options: ['auto', 'normal'], help: 'auto runs freely without a trigger; normal keeps the last triggered picture' },
+      { key: 'trigauto', label: 'Automatic level (50 %)', type: 'bool' },
+      { key: 'triglevel', label: 'Trigger level', type: 'range', min: -20, max: 20, step: 0.05, unit: ' V', when: { key: 'trigauto', is: [false] } },
+      ...SCOPE_CH.flatMap((ch, i) => ([
         { key: `ch${ch}`, label: `Channel ${ch}`, type: 'bool' as const },
         { key: `coup${ch}`, label: `Channel ${ch} coupling`, type: 'select' as const, options: ['DC', 'AC'] },
-        { key: `vdiv${ch}`, label: `Channel ${ch} volts / div`, type: 'select' as const, options: ['0.1', '0.2', '0.5', '1', '2', '5'] },
+        { key: `vdiv${ch}`, label: `Channel ${ch} volts / div`, type: 'select' as const, options: SCOPE_VDIVS },
+        { key: `pos${ch}`, label: `Channel ${ch} position`, type: 'range' as const, min: -4, max: 4, step: 0.1, unit: ' div', help: i === 0 ? 'Ground level in divisions above the centre (overlay display)' : undefined },
       ])),
     ],
     defaults: {
-      timebase: '10', trigger: 'A', chA: true, chB: true, chC: true, chD: true,
+      timebase: '1', run: true, display: 'overlay', trigger: 'A', slope: 'rising', trigmode: 'auto', trigauto: true, triglevel: 2.5,
+      chA: true, chB: true, chC: false, chD: false,
       coupA: 'DC', coupB: 'DC', coupC: 'DC', coupD: 'DC',
       vdivA: '2', vdivB: '2', vdivC: '2', vdivD: '2',
+      posA: SCOPE_POS[0], posB: SCOPE_POS[1], posC: SCOPE_POS[2], posD: SCOPE_POS[3],
     }, draw: drawScope,
   },
   {
     type: 'dcsource', name: 'DC Voltage Source', prefix: 'V', category: PWR, sim: true,
     tags: ['power supply', 'bench supply', 'voltage', 'adjustable', 'source', 'vdc'],
-    description: 'Adjustable ideal DC source (0–30 V) between + and −.',
+    description: 'Adjustable ideal DC source (−30 … +30 V) between + and −. It may float: then − is the reference for whatever it powers.',
     w: 40, h: 60, pins: [pin('p', '+', 20, 0, 'power'), pin('n', '−', 20, 60, 'gnd')],
-    props: [range('volts', 'Voltage', 0, 30, ' V', 0.1)], defaults: { volts: 12 }, label: p => `${p.volts} V`, draw: c => drawBattery({ ...c, props: { volts: c.props.volts } }),
+    props: [range('volts', 'Voltage', -30, 30, ' V', 0.01)], defaults: { volts: 12 }, label: p => `${p.volts} V`, draw: c => drawBattery({ ...c, props: { volts: c.props.volts } }),
   },
   {
     type: 'spdt', name: 'SPDT Toggle Switch', prefix: 'SW', category: IN, sim: true,
@@ -1406,9 +1536,9 @@ export const PART_LIST: PartDef[] = [
   {
     type: 'battery', name: 'Battery', prefix: 'BT', category: PWR, sim: true,
     tags: ['cell', '9v', 'aa', 'lipo', '18650', 'power', 'source'],
-    description: 'Ideal DC source between + and −. If − floats it is taken as 0 V.',
+    description: 'DC source between + and −, any voltage (AA 1.5 V, Li-ion 3.7 V, 9 V …). Several in series add up; if the whole circuit floats, − is the 0 V reference.',
     w: 40, h: 60, pins: [pin('p', '+', 20, 0, 'power'), pin('n', '−', 20, 60, 'gnd')],
-    props: [{ key: 'volts', label: 'Voltage', type: 'select', options: ['1.5', '3', '3.7', '5', '9', '12'] }], defaults: { volts: '9' }, draw: drawBattery,
+    props: [range('volts', 'Voltage', 0.1, 48, ' V', 0.1)], defaults: { volts: 9 }, draw: drawBattery,
   },
   {
     type: 'reg7805', name: 'Regulator 7805 (5 V)', prefix: 'U', category: PWR, sim: true,
@@ -1429,7 +1559,7 @@ export const PART_LIST: PartDef[] = [
   {
     type: 'voltmeter', name: 'Voltmeter', prefix: 'VM', category: INST, sim: true,
     tags: ['multimeter', 'measure', 'voltage', 'dmm', 'probe'],
-    description: 'Measures between + and COM. DC mode shows the PWM-averaged voltage, AC mode the true RMS of the fluctuating part.',
+    description: 'Measures between + and COM (10 MΩ input). DC mode shows the average voltage, AC mode the true RMS of the fluctuating part.',
     w: 80, h: 60, pins: [pin('p', '+', 20, 60), pin('n', 'COM', 60, 60)],
     props: [{ key: 'mode', label: 'Mode', type: 'select', options: ['DC', 'AC (RMS)'] }], defaults: { mode: 'DC' }, draw: drawMeter,
   },
@@ -1440,6 +1570,96 @@ export const PART_LIST: PartDef[] = [
     w: 60, h: 20, pins: [pin('in', 'IN', 0, 10)],
     props: [{ key: 'threshold', label: 'Logic family', type: 'select', options: ['2.5', '1.4'], help: '2.5 V = CMOS, 1.4 V = TTL' }],
     defaults: { threshold: '2.5' }, draw: drawProbe,
+  },
+  {
+    type: 'ammeter', name: 'Ammeter', prefix: 'AM', category: INST, sim: true,
+    tags: ['multimeter', 'current', 'amps', 'milliamps', 'dmm', 'measure', 'series'],
+    description: 'Put it in series (break the wire and connect + and −). Shows the current flowing from + to − (10 mΩ). DC = average, AC = true RMS of the varying part.',
+    w: 80, h: 60, pins: [pin('p', '+', 20, 60), pin('n', '−', 60, 60)],
+    props: [{ key: 'mode', label: 'Mode', type: 'select', options: ['DC', 'AC (RMS)'] }], defaults: { mode: 'DC' }, draw: drawAmmeter,
+  },
+  {
+    type: 'funcgen', name: 'Function Generator', prefix: 'FG', category: INST, sim: true,
+    tags: ['signal generator', 'sine', 'square', 'triangle', 'sawtooth', 'waveform', 'ac', 'frequency', 'oscillator', 'test signal'],
+    description: 'Sine, square, triangle or sawtooth between OUT and COM: frequency (any value up to 200 kHz), amplitude (peak), DC offset and duty cycle. COM may float (e.g. into a bridge rectifier). Watch it on the oscilloscope.',
+    w: 80, h: 60, pins: [pin('out', 'OUT', 80, 20), pin('com', 'COM', 80, 40, 'gnd')], optional: ['com'],
+    props: [
+      { key: 'wave', label: 'Waveform', type: 'select', options: ['sine', 'square', 'triangle', 'sawtooth'] },
+      { key: 'freq', label: 'Frequency', type: 'si', unit: 'Hz', help: '50, 1k, 2.5k …' },
+      range('amp', 'Amplitude (peak)', 0, 30, ' V', 0.01),
+      range('offset', 'DC offset', -30, 30, ' V', 0.01),
+      { ...range('duty', 'Duty cycle', 1, 99, '%'), when: { key: 'wave', is: ['square'] } },
+    ],
+    defaults: { wave: 'sine', freq: 1000, amp: 2.5, offset: 2.5, duty: 50 }, label: p => `${p.wave} ${fmtHz(+p.freq)}`, draw: drawFuncGen,
+  },
+  {
+    type: 'acsource', name: 'AC Voltage Source', prefix: 'V', category: PWR, sim: true,
+    tags: ['ac', 'sine', 'mains', 'transformer', 'secondary', '50hz', '60hz', 'alternating', 'rectifier'],
+    description: 'Sine-wave source between its two terminals, set in volts RMS (peak = RMS × 1.414). Low-voltage stand-in for a transformer secondary: feed a rectifier and smooth it with a capacitor.',
+    w: 40, h: 60, pins: [pin('a', '~', 20, 0, 'passive'), pin('b', '~', 20, 60, 'passive')],
+    props: [range('vrms', 'Voltage (RMS)', 0.1, 48, ' V', 0.1), { key: 'freq', label: 'Frequency', type: 'si', unit: 'Hz' }],
+    defaults: { vrms: 12, freq: 50 }, label: p => fmtHz(+p.freq), draw: drawAcSource,
+  },
+  {
+    type: 'rail', hideRef: true, name: 'Adjustable Supply Rail', prefix: 'VCC', category: PWR, sim: true,
+    tags: ['power', 'supply', 'rail', 'vcc', 'vdd', 'vee', '12v', '9v', 'negative', 'voltage', 'adjustable'],
+    description: 'Ideal supply rail at any voltage (−48 … +48 V) referenced to GND – e.g. +12 V or −12 V for an op-amp.',
+    w: 20, h: 20, pins: [pin('v', 'V+', 10, 20, 'power')], props: [range('volts', 'Voltage', -48, 48, ' V', 0.1)], defaults: { volts: 12 }, draw: drawRail,
+  },
+  {
+    type: 'isource', name: 'Current Source', prefix: 'I', category: PWR, sim: true,
+    tags: ['constant current', 'current', 'led driver', 'bias', 'ideal'],
+    description: 'Ideal constant-current source: pushes the set current out of + through the circuit back into −.',
+    w: 40, h: 60, pins: [pin('p', '+', 20, 0, 'passive'), pin('n', '−', 20, 60, 'passive')],
+    props: [{ key: 'amps', label: 'Current', type: 'si', unit: 'A', help: '20m = 20 mA' }], defaults: { amps: 0.02 }, draw: drawISource,
+  },
+  {
+    type: 'photores', name: 'Photoresistor (LDR)', prefix: 'R', category: PASS, sim: true,
+    tags: ['ldr', 'light', 'photocell', 'gl5528', 'light dependent resistor', 'brightness', 'divider'],
+    description: 'Bare light-dependent resistor: ≈1 MΩ in the dark down to ≈100 Ω in bright light. Use it with a fixed resistor as a divider into an analog pin.',
+    w: 60, h: 20, pins: [pin('a', '1', 0, 10, 'passive'), pin('b', '2', 60, 10, 'passive')],
+    props: [pct('light', 'Light level')], defaults: { light: 50 }, label: pctLabel('light'), draw: drawPhotores,
+  },
+  {
+    type: 'buttonnc', name: 'Push Button (NC)', prefix: 'SW', category: IN, sim: true,
+    tags: ['switch', 'normally closed', 'stop', 'emergency', 'momentary', 'nc'],
+    description: 'Normally-closed momentary switch: conducts until you hold it down.',
+    w: 40, h: 40, pins: [pin('a', '1', 0, 20, 'passive'), pin('b', '2', 40, 20, 'passive')],
+    props: [], defaults: {}, draw: c => <g>{drawButton(c)}<text x={c.w / 2} y={c.h - 2} textAnchor="middle" fontSize={6} fill="#fff" fontFamily={MONO}>NC</text></g>, input: () => ({ momentary: 'btn' }),
+  },
+  {
+    type: 'bridge', name: 'Bridge Rectifier', prefix: 'D', category: PASS, sim: true,
+    tags: ['rectifier', 'full wave', 'db107', 'kbp', 'ac to dc', 'diode bridge', 'graetz'],
+    description: 'Four diodes in one package: AC in on the two ~ pins, DC out on + and −. Add a capacitor across + / − to smooth it.',
+    w: 80, h: 40, pins: row(['ac1:~', 'p:+', 'ac2:~', 'n:−'], 40), props: [], defaults: {}, draw: module('DB107', '#26262c', 'bridge'),
+  },
+  {
+    type: 'tip120', name: 'Darlington TIP120', prefix: 'Q', category: SEMI, sim: true,
+    tags: ['darlington', 'npn', 'power transistor', 'motor', 'solenoid', 'high gain', 'tip122'],
+    description: 'NPN Darlington (hFE ≈ 1000, V_BE ≈ 1.3 V, V_CE(sat) ≈ 0.8 V) for motors, lamps and solenoids. Legs left to right: B, C, E.',
+    w: 60, h: 40, pins: [pin('b', 'B', 10, 40), pin('c', 'C', 30, 40, 'passive'), pin('e', 'E', 50, 40, 'passive')],
+    props: [range('hfe', 'Current gain hFE', 100, 5000, '', 10)], defaults: { hfe: 1000 }, draw: drawTo220('TIP120'),
+  },
+  {
+    type: 'opamp', name: 'Op-Amp (LM358)', prefix: 'U', category: SEMI, sim: true,
+    tags: ['operational amplifier', 'opamp', 'lm358', 'lm741', 'comparator', 'amplifier', 'buffer', 'follower', 'filter', 'analog'],
+    description: 'Gain 100 000 between + and − inputs; output limited to the supply (LM358: V− … V+ − 1.5 V, or rail-to-rail). With feedback it amplifies, buffers or filters; without it compares. Power it from V+ / V−.',
+    w: 80, h: 60, pins: [pin('inn', '−', 0, 20), pin('inp', '+', 0, 40), pin('out', 'OUT', 80, 30), pin('vp', 'V+', 40, 0, 'power'), pin('vn', 'V−', 40, 60, 'gnd')],
+    props: [{ key: 'rail', label: 'Output swing', type: 'select', options: ['LM358', 'rail-to-rail'] }], defaults: { rail: 'LM358' }, draw: drawOpamp,
+  },
+  {
+    type: 'ne555', name: '555 Timer', prefix: 'U', category: LOGIC, sim: true,
+    tags: ['555', 'ne555', 'timer', 'astable', 'monostable', 'oscillator', 'blinker', 'pwm', 'one shot'],
+    description: 'Classic timer: TRIG below ⅓ VCC sets the output high, THR above ⅔ VCC resets it and DIS shorts to GND. Astable: VCC–R1–DIS–R2–THR/TRIG–C–GND gives f ≈ 1.44 / ((R1 + 2·R2)·C).',
+    w: 80, h: 60, pins: [...row(['VCC', 'DIS', 'THR', 'CTRL'], 0), ...row(['GND', 'TRIG', 'OUT', 'RESET'], 60)],
+    optional: ['CTRL', 'RESET', 'DIS', 'OUT'], props: [], defaults: {}, draw: drawDip16('NE555'),
+  },
+  {
+    type: 'lm317', name: 'Regulator LM317 (adjustable)', prefix: 'U', category: PWR, sim: true,
+    tags: ['voltage regulator', 'lm317', 'adjustable', 'linear', 'variable', 'power supply', 'bench supply'],
+    description: 'Keeps OUT 1.25 V above ADJ: R1 (240 Ω) OUT→ADJ and R2 ADJ→GND give V_OUT = 1.25 × (1 + R2 / R1). Needs IN at least 1.5 V above OUT. Legs: ADJ, OUT, IN.',
+    w: 60, h: 40, pins: [pin('ADJ', 'ADJ', 10, 40, 'passive'), pin('OUT', 'OUT', 30, 40, 'power'), pin('IN', 'IN', 50, 40, 'power')],
+    props: [], defaults: {}, draw: module('LM317', '#2b2b30', 'adj', c => <rect x={6} y={4} width={c.w - 12} height={10} rx={2} fill="rgba(255,255,255,.25)" />),
   },
 ];
 

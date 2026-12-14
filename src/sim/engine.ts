@@ -7,6 +7,7 @@ import { PARTS } from '../parts';
 import { staticLinks } from '../breadboard';
 import { Esp32Runtime, decodeWasm } from './esp32';
 import { MqttBroker } from './mqtt';
+import { Mna, bjt, capacitor, diode, inductor, isource, resistor, vsource, type AnalogDev, type WeakSource } from './analog';
 import type { PartInst, PartLive, Project } from '../model';
 
 export const F_CPU = 16_000_000;
@@ -51,7 +52,8 @@ export function parseHex(text: string): Uint16Array {
 export interface Ctx {
   find(i: number): number;
   union(a: number, b: number): void;
-  drive(i: number, v: number, p: number, pwm?: Pwm): void;
+  /** p = 3 hard driver; p < 3 weak driver (pull-up) behind `r` ohms */
+  drive(i: number, v: number, p: number, pwm?: Pwm, r?: number): void;
   set(i: number, v: number, p: number, pwm?: Pwm): void;
   /** PWM carried by a net driven from a hardware PWM output (ESP32 LEDC): brightness, speed, servo angle use it */
   pwm(i: number): Pwm | undefined;
@@ -59,19 +61,24 @@ export interface Ctx {
   p(i: number): number;
   hi(i: number): 0 | 1;
   cycles: number;
+  /** this solve samples a continuously changing signal (analog step, generator), not a digital event */
+  smooth: boolean;
+  /** the analog solution of this solve (null when the circuit has no analog elements) */
+  a: Mna | null;
 }
 
 export interface Pwm { freq: number; duty: number }
 
 /** Time-averaged value (PWM brightness, motor speed, meter readings). */
 class Avg {
-  acc = 0; last: number; val = 0; win: number; out = 0; window: number;
+  acc = 0; last: number; val = 0; win: number; out = 0; window: number; ready = false;
   constructor(c: number, window = 8000) { this.last = c; this.win = c; this.window = window; }
   set(v: number, c: number) { this.acc += (c - this.last) * this.val; this.last = c; this.val = v; }
   sample(c: number) {
     const span = c - this.win;
-    if (span > this.window) { this.out = (this.acc + (c - this.last) * this.val) / span; this.acc = 0; this.last = c; this.win = c; }
+    if (span > this.window) { this.out = (this.acc + (c - this.last) * this.val) / span; this.acc = 0; this.last = c; this.win = c; this.ready = true; }
     else if (span < 0) { this.acc = 0; this.last = c; this.win = c; }
+    else if (!this.ready) return span > 0 ? (this.acc + (c - this.last) * this.val) / span : this.val;   // before the first full window
     return this.out;
   }
 }
@@ -89,6 +96,12 @@ interface Inst {
   live?(cycles: number): PartLive;
   onInput?(sub: string, down: boolean): void;
   i2c?: I2CDevice;
+  /** elements of the analog (MNA) network */
+  analog?: AnalogDev[];
+  /** capacitors / inductors: the simulator steps time for them; returns the change in the last step (V) */
+  reactive?: boolean;
+  /** problems to report while running (burned LED, blown fuse …) */
+  warn?(): { id: string; message: string; severity: 'error' | 'warning' } | null;
 }
 
 /** An I2C target on the bus; ok() = wired to the MCU's SDA/SCL and powered. */
@@ -115,14 +128,103 @@ const powered = (s: Ctx, vcc: number, gnd: number): { g: number; V: number } | n
   const g = s.v(gnd), V = s.v(vcc) - g;
   return V >= 2 ? { g, V } : null;
 };
-const lampLit = (s: Ctx, a: number, k: number) => s.p(a) > 0 && s.p(k) > 0 && s.v(a) - s.v(k) >= 1.6;
+/** typical LED forward voltages by colour */
+export const LED_VF: Record<string, number> = { red: 1.8, orange: 2.0, yellow: 2.1, green: 2.2, blue: 2.7, white: 2.8 };
+/** perceived brightness 0..1 from LED current (≈3 mA already looks fully lit) */
+const ledLevel = (amps: number) => (amps > 2e-5 ? Math.min(1, Math.sqrt(amps / 0.003)) : 0);
+const num = (v: any, d: number) => { const x = parseFloat(v); return Number.isFinite(x) ? x : d; };
 
-function lamps(b: B, pairs: [number, number][], extra: Partial<Inst> = {}): Inst {
+/** several LEDs in one package (RGB, 7-segment, bar graph, matrix): each pair is a diode anode → cathode */
+function lamps(b: B, pairs: [number, number][], vf: number[], extra: Partial<Inst> = {}): Inst {
   const st = b.old?.avgs?.length === pairs.length ? b.old : { avgs: pairs.map(() => new Avg(b.now)) };
+  const ds = pairs.map(([a, k], i) => diode(a, k, vf[i] ?? vf[0], 15));
   return {
     id: b.part.id, type: b.part.type, state: st, ...extra,
-    commit(s) { pairs.forEach(([a, k], i) => st.avgs[i].set(lampLit(s, a, k) ? (s.pwm(a) ?? s.pwm(k))?.duty ?? 1 : 0, s.cycles)); return false; },
+    analog: ds,
+    commit(s) { pairs.forEach(([a, k], i) => st.avgs[i].set(s.a ? ledLevel(ds[i].i(s.a)) * ((s.pwm(a) ?? s.pwm(k))?.duty ?? 1) : 0, s.cycles)); return false; },
     live(c) { return { duties: st.avgs.map((x: Avg) => x.sample(c)) }; },
+  };
+}
+
+/**
+ * Voltage source between P (+) and N (−). When one terminal is already held by something else it drives the
+ * other one hard (fast path); a floating source becomes an ideal voltage source in the analog solve.
+ */
+function source(b: B, P: number, N: number, volts: () => number, extra: Partial<Inst> = {}): Inst {
+  const st = { float: false };
+  const vs = vsource(P, N, volts, () => st.float);
+  return {
+    id: b.part.id, type: b.part.type, state: b.old ?? {}, order: 1,
+    drive(s) {
+      const V = volts();
+      st.float = false;
+      if (s.p(N) === 3) s.drive(P, s.v(N) + V, 3);
+      else if (s.p(P) === 3) s.drive(N, s.v(P) - V, 3);
+      else st.float = true;
+    },
+    analog: [vs],
+    ...extra,
+  };
+}
+
+/** resistor-like part with live current / power readings and an optional power rating */
+function passive(b: B, a: string, c: string, ohms: () => number, watts = 0, extra: Partial<Inst> = {}): Inst {
+  const A = b.pin(a), C = b.pin(c);
+  const r = resistor(A, C, ohms);
+  const st = { i: 0, w: 0, hot: false };
+  return {
+    id: b.part.id, type: b.part.type, state: st,
+    analog: [r],
+    commit(s) {
+      const i = s.a ? r.i(s.a) : 0;
+      st.i = Number.isFinite(i) ? i : 0; st.w = st.i * st.i * Math.max(1e-3, ohms());
+      st.hot = watts > 0 && st.w > watts;
+      return false;
+    },
+    live: () => ({ amps: st.i, watts: st.w }),
+    warn: () => (st.hot ? { id: `hot${b.part.id}`, severity: 'warning', message: `${b.part.ref} dissipates ${fmtW(st.w)} but is rated ${fmtW(watts)} – a real one would overheat. Use a larger resistance or a higher power rating.` } : null),
+    ...extra,
+  };
+}
+const fmtW = (w: number) => (w >= 1 ? `${+w.toFixed(2)} W` : `${+(w * 1000).toFixed(w < 0.01 ? 2 : 0)} mW`);
+const fmtA = (a: number) => { const x = Math.abs(a); return x >= 1 ? `${a.toFixed(2)} A` : x >= 1e-3 ? `${(a * 1e3).toFixed(x >= 0.1 ? 0 : x >= 0.01 ? 1 : 2)} mA` : `${(a * 1e6).toFixed(0)} µA`; };
+
+/** MOSFET as a switch with an on-resistance: on while |Vgs| reaches the threshold */
+function mosfet(b: B, nch: boolean): Inst {
+  const D = b.pin('d'), S = b.pin('s'), G = b.pin('g');
+  const vth = num(b.props.vth, 2), rds = Math.max(1e-3, num(b.props.rds, nch ? 0.022 : 0.2));
+  const st = b.old && 'on' in b.old ? b.old : { on: false };
+  const dev: AnalogDev = {
+    pins: [D, S, G],
+    edges: () => (st.on ? [[D, S]] : []),
+    stamp: m => { if (st.on) m.G(D, S, 1 / rds); },
+    update(m) {
+      const vg = m.v(G), vs = m.v(S);
+      if (Number.isNaN(vg) || Number.isNaN(vs)) return false;   // not part of this solve: settle() decides from the nets
+      const on = (nch ? vg - vs : vs - vg) >= vth;
+      if (on === st.on) return false;
+      st.on = on; return true;
+    },
+  };
+  return {
+    id: b.part.id, type: b.part.type, state: st, analog: [dev],
+    settle(s) {
+      // the gate may be driven hard (no analog element on it): decide from the net levels too
+      const vg = s.v(G), vs = s.v(S);
+      const on = !Number.isNaN(vg) && !Number.isNaN(vs) && (nch ? vg - vs : vs - vg) >= vth;
+      if (on === st.on) return false;
+      st.on = on; return true;
+    },
+    live: () => ({ on: st.on }),
+  };
+}
+
+function transistorBjt(b: B, pnp: boolean, opts: { vbe?: number; vsat?: number } = {}): Inst {
+  const beta = Math.max(1, num(b.props.hfe, 150));
+  const q = bjt(b.pin('b'), b.pin('e'), b.pin('c'), b.pin('e'), () => beta, { pnp, ...opts });
+  return {
+    id: b.part.id, type: b.part.type, state: q.st, analog: [q],
+    live: () => ({ on: q.on() }),
   };
 }
 
@@ -171,80 +273,125 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   gnd: b => ({ id: b.part.id, type: 'gnd', state: {}, order: 0, drive: s => s.drive(b.pin('g'), 0, 3) }),
   vcc: b => ({ id: b.part.id, type: 'vcc', state: {}, order: 0, drive: s => s.drive(b.pin('v'), 5, 3) }),
   vcc33: b => ({ id: b.part.id, type: 'vcc33', state: {}, order: 0, drive: s => s.drive(b.pin('v'), 3.3, 3) }),
-  battery: b => {
-    const V = parseFloat(b.props.volts) || 9, P = b.pin('p'), N = b.pin('n');
-    return {
-      id: b.part.id, type: 'battery', state: {}, order: 1,
-      drive(s) {
-        if (s.p(N) === 3) s.drive(P, s.v(N) + V, 3);
-        else if (s.p(P) === 3) s.drive(N, s.v(P) - V, 3);
-        else { s.drive(N, 0, 3); s.drive(P, V, 3); }
-      },
-    };
-  },
+  battery: b => source(b, b.pin('p'), b.pin('n'), () => num(b.props.volts, 9)),
+  rail: b => ({ id: b.part.id, type: 'rail', state: {}, order: 0, drive: s => s.drive(b.pin('v'), num(b.props.volts, 12), 3) }),
 
-  resistor: b => {
-    const A = b.pin('a'), Bp = b.pin('b');
-    return {
-      id: b.part.id, type: 'resistor', state: {},
-      prop(s) {
-        if (s.p(A) >= 2 && s.p(Bp) < 2) { s.set(Bp, s.v(A), 2, s.pwm(A)); return true; }
-        if (s.p(Bp) >= 2 && s.p(A) < 2) { s.set(A, s.v(Bp), 2, s.pwm(Bp)); return true; }
-        return false;
-      },
-    };
-  },
+  resistor: b => passive(b, 'a', 'b', () => num(b.props.ohms, 220), num(b.props.power, 0.25)),
   pot: b => potBehaviour(b),
   slidepot: b => potBehaviour(b),
-  diode: b => diodeBehaviour(b, 0.7),
-  schottky: b => diodeBehaviour(b, 0.3),
+  diode: b => diodeBehaviour(b, num(b.props.vf, 0.7)),
+  schottky: b => diodeBehaviour(b, num(b.props.vf, 0.3)),
+  zener: b => diodeBehaviour(b, 0.7, num(b.props.volts, 5.1)),
+  bridge: b => {
+    // full-wave bridge: ~1/~2 are the AC inputs, + and − the DC outputs
+    const A1 = b.pin('ac1'), A2 = b.pin('ac2'), P = b.pin('p'), N = b.pin('n');
+    return { id: b.part.id, type: 'bridge', state: {}, analog: [diode(A1, P, 0.7, 0.2), diode(A2, P, 0.7, 0.2), diode(N, A1, 0.7, 0.2), diode(N, A2, 0.7, 0.2)] };
+  },
+  photores: b => passive(b, 'a', 'b', () => 1e6 * Math.pow(1e-4, Math.max(0, Math.min(100, num(b.props.light, 50))) / 100)),
+  ntc: b => passive(b, 'a', 'b', () => {
+    const T = num(b.props.temp, 25) + 273.15, beta = num(b.props.beta, 3950);
+    return num(b.props.ohms, 10000) * Math.exp(beta * (1 / T - 1 / 298.15));
+  }),
+  capacitor: b => capBehaviour(b, 'a', 'b', 0),
+  elcap: b => capBehaviour(b, 'p', 'n', num(b.props.vmax, 25)),
+  inductor: b => {
+    const A = b.pin('a'), C = b.pin('b');
+    const st = b.old && 'i' in b.old ? b.old : { i: 0, dv: 0 };
+    const L = inductor(A, C, () => num(b.props.henry, 1e-5), st);
+    return {
+      id: b.part.id, type: 'inductor', state: st, analog: [L], reactive: true,
+      commit(s) {
+        if (!s.a) return false;
+        const i = L.i(s.a);
+        if (Number.isFinite(i)) { st.dv = Math.abs(i - st.i) * 10; st.i = i; } else { st.i = 0; st.dv = 0; }
+        return false;
+      },
+      live: () => ({ amps: st.i }),
+    };
+  },
+  fuse: b => {
+    const st = b.old && 'blown' in b.old ? b.old : { blown: false, i: 0 };
+    const rating = num(b.props.amps, 1);
+    const A = b.pin('a'), C = b.pin('b');
+    const r = resistor(A, C, () => 0.05);
+    const dev: AnalogDev = { edges: () => (st.blown ? [] : r.edges()), stamp: m => { if (!st.blown) r.stamp(m); } };
+    return {
+      id: b.part.id, type: 'fuse', state: st, analog: [dev],
+      commit(s) {
+        st.i = st.blown || !s.a ? 0 : Math.abs(r.i(s.a)) || 0;
+        if (st.i > rating && !st.blown) { st.blown = true; st.i = 0; return true; }
+        return false;
+      },
+      live: () => ({ amps: st.i, burned: st.blown, reading: st.blown ? 'BLOWN' : '' }),
+      warn: () => (st.blown ? { id: `fuse${b.part.id}`, severity: 'error', message: `${b.part.ref} blew (current went above ${fmtA(rating)}). Fix the overload, then restart the simulation to replace it.` } : null),
+    };
+  },
 
-  npn: b => transistor(b, 'c', 'e', s => s.v(b.pin('b')) - s.v(b.pin('e')) >= 0.6),
-  pnp: b => transistor(b, 'e', 'c', s => s.v(b.pin('e')) - s.v(b.pin('b')) >= 0.6),
-  nmos: b => transistor(b, 'd', 's', s => s.v(b.pin('g')) - s.v(b.pin('s')) >= 2),
-  pmos: b => transistor(b, 's', 'd', s => s.v(b.pin('s')) - s.v(b.pin('g')) >= 2),
-  /** PC817: the input LED (≥1.2 V forward) switches the output transistor's C–E path */
-  pc817: b => transistor(b, 'c', 'e', s => s.p(b.pin('a')) > 0 && s.p(b.pin('k')) > 0 && s.v(b.pin('a')) - s.v(b.pin('k')) >= 1.2),
+  npn: b => transistorBjt(b, false),
+  pnp: b => transistorBjt(b, true),
+  tip120: b => transistorBjt(b, false, { vbe: 1.3, vsat: 0.8 }),
+  nmos: b => mosfet(b, true),
+  pmos: b => mosfet(b, false),
+  /** PC817: the input LED's current, times the current-transfer ratio, can flow C → E */
+  pc817: b => {
+    const ctr = num(b.props.ctr, 100) / 100;
+    const q = bjt(b.pin('a'), b.pin('k'), b.pin('c'), b.pin('e'), () => ctr, { vbe: 1.2, rbe: 20, vsat: 0.2, rsat: 5 });
+    return { id: b.part.id, type: 'pc817', state: q.st, analog: [q], live: () => ({ on: q.on() }) };
+  },
 
   reg7805: b => regulator(b, 5, 2),
   ams1117: b => regulator(b, 3.3, 1.1),
 
   lamp: b => {
-    const A = b.pin('a'), Bp = b.pin('b'), rating = parseFloat(b.props.rating) || 5;
+    const A = b.pin('a'), Bp = b.pin('b'), rating = num(b.props.rating, 5), watts = Math.max(0.05, num(b.props.watts, 1));
     const st = b.old?.avg ? b.old : { avg: new Avg(b.now) };
+    const inner = passive(b, 'a', 'b', () => (rating * rating) / watts);
     return {
-      id: b.part.id, type: 'lamp', state: st,
+      ...inner, state: st,
       commit(s) {
+        inner.commit!(s);
         const v = s.p(A) > 0 && s.p(Bp) > 0 ? Math.abs(s.v(A) - s.v(Bp)) : 0;
         st.avg.set(v >= 0.6 * rating ? Math.min(1, v / rating) * ((s.pwm(A) ?? s.pwm(Bp))?.duty ?? 1) : 0, s.cycles);
         return false;
       },
-      live(c) { return { duty: st.avg.sample(c) }; },
+      live(c) { return { ...inner.live!(c), duty: st.avg.sample(c) }; },
     };
   },
 
   led: b => {
     const A = b.pin('a'), K = b.pin('k');
-    const st = b.old?.avg ? b.old : { avg: new Avg(b.now), burn: false };
+    const vf = b.props.vf && b.props.vf !== 'auto' ? num(b.props.vf, 2) : LED_VF[b.props.color] ?? 2;
+    const imax = num(b.props.imax, 0.05);
+    const st = b.old?.avg ? b.old : { avg: new Avg(b.now), burn: false, i: 0 };
+    const d = diode(A, K, vf, 10);
+    const dev: AnalogDev = { pins: d.pins, edges: () => (st.burn ? [] : d.edges()), stamp: m => { if (!st.burn) d.stamp(m); }, update: (m, lazy) => (st.burn ? false : d.update(m, lazy)) };
     return {
-      id: b.part.id, type: 'led', state: st,
-      commit(s) { const lit = lampLit(s, A, K); st.avg.set(lit ? (s.pwm(A) ?? s.pwm(K))?.duty ?? 1 : 0, s.cycles); st.burn = lit && s.p(A) === 3 && s.p(K) === 3; return false; },
-      live(c) { return { duty: st.avg.sample(c), burned: st.burn }; },
+      id: b.part.id, type: 'led', state: st, analog: [dev],
+      commit(s) {
+        const i = st.burn || !s.a ? 0 : d.i(s.a);
+        st.i = Number.isFinite(i) ? i : 0;
+        let ch = false;
+        if (st.i > imax && !st.burn) { st.burn = true; ch = true; }
+        st.avg.set(st.burn ? 0 : ledLevel(st.i) * ((s.pwm(A) ?? s.pwm(K))?.duty ?? 1), s.cycles);
+        return ch;
+      },
+      live(c) { return { duty: st.avg.sample(c), burned: st.burn, amps: st.i }; },
+      warn: () => (st.burn ? { id: `burn${b.part.id}`, severity: 'error', message: `${b.part.ref} burned out: its current went above ${fmtA(imax)}. Add (or increase) a series resistor, then restart the simulation.` } : null),
     };
   },
   rgbled: b => {
     const com = b.pin('com'), ca = b.props.common !== 'anode';
-    return lamps(b, ['r', 'g', 'b'].map(ch => (ca ? [b.pin(ch), com] : [com, b.pin(ch)]) as [number, number]));
+    return lamps(b, ['r', 'g', 'b'].map(ch => (ca ? [b.pin(ch), com] : [com, b.pin(ch)]) as [number, number]), [1.8, 2.2, 2.7]);
   },
   seg7: b => {
     const com = b.pin('com'), ca = b.props.common !== 'anode';
-    return lamps(b, SEG_ORDER.map(sg => (ca ? [b.pin(sg), com] : [com, b.pin(sg)]) as [number, number]), {
+    return lamps(b, SEG_ORDER.map(sg => (ca ? [b.pin(sg), com] : [com, b.pin(sg)]) as [number, number]), [1.8], {
       merge: s => s.union(b.pin('com'), b.pin('com2')),
     });
   },
-  seg4: b => lamps(b, [1, 2, 3, 4].flatMap(d => SEG_ORDER.map(sg => [b.pin(sg), b.pin(`D${d}`)] as [number, number]))),
-  bargraph: b => lamps(b, Array.from({ length: 10 }, (_, i) => [b.pin(`A${i + 1}`), b.pin('k')] as [number, number])),
-  matrix8: b => lamps(b, Array.from({ length: 64 }, (_, i) => [b.pin(`R${(i >> 3) + 1}`), b.pin(`C${(i & 7) + 1}`)] as [number, number])),
+  seg4: b => lamps(b, [1, 2, 3, 4].flatMap(d => SEG_ORDER.map(sg => [b.pin(sg), b.pin(`D${d}`)] as [number, number])), [1.8]),
+  bargraph: b => lamps(b, Array.from({ length: 10 }, (_, i) => [b.pin(`A${i + 1}`), b.pin('k')] as [number, number]), [1.8]),
+  matrix8: b => lamps(b, Array.from({ length: 64 }, (_, i) => [b.pin(`R${(i >> 3) + 1}`), b.pin(`C${(i & 7) + 1}`)] as [number, number]), [1.8]),
 
   buzzer: b => {
     const P = b.pin('p'), N = b.pin('n');
@@ -642,11 +789,12 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   },
   dcmotor: b => {
     const st = b.old?.avg ? b.old : { avg: new Avg(b.now) };
-    const P = b.pin('p'), N = b.pin('n');
+    const P = b.pin('p'), N = b.pin('n'), rated = Math.max(0.5, num(b.props.rated, 5));
+    const inner = passive(b, 'p', 'n', () => num(b.props.ohms, 10));
     return {
-      id: b.part.id, type: 'dcmotor', state: st,
-      commit(s) { st.avg.set(s.p(P) > 0 && s.p(N) > 0 ? (s.v(P) - s.v(N)) * ((s.pwm(P) ?? s.pwm(N))?.duty ?? 1) : 0, s.cycles); return false; },
-      live(c) { return { spin: Math.max(-1, Math.min(1, st.avg.sample(c) / 5)) }; },
+      ...inner, state: st,
+      commit(s) { inner.commit!(s); st.avg.set(s.p(P) > 0 && s.p(N) > 0 ? (s.v(P) - s.v(N)) * ((s.pwm(P) ?? s.pwm(N))?.duty ?? 1) : 0, s.cycles); return false; },
+      live(c) { return { ...inner.live!(c), spin: Math.max(-1, Math.min(1, st.avg.sample(c) / rated)) }; },
     };
   },
   stepper: b => {
@@ -721,23 +869,23 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   },
 
   // ---------------------------------------------------------- sources & logic tools
-  logicstate: b => ({ id: b.part.id, type: 'logicstate', state: {}, order: 1, drive: s => s.drive(b.pin('out'), b.props.state === '1' ? +b.props.level || 5 : 0, 3), live: () => ({ reading: b.props.state === '1' ? '1' : '0' }) }),
-  logictoggle: b => ({ id: b.part.id, type: 'logictoggle', state: {}, order: 1, drive: s => s.drive(b.pin('out'), b.sim.key(b.part.id, 'btn') ? 5 : 0, 3), live: () => ({ reading: b.sim.key(b.part.id, 'btn') ? '1' : '0' }) }),
-  dcsource: b => {
-    const V = Math.max(0, Math.min(30, +b.props.volts || 0)), P = b.pin('p'), N = b.pin('n');
-    return {
-      id: b.part.id, type: 'dcsource', state: {}, order: 1,
-      drive(s) { if (s.p(N) === 3) s.drive(P, s.v(N) + V, 3); else if (s.p(P) === 3) s.drive(N, s.v(P) - V, 3); else { s.drive(N, 0, 3); s.drive(P, V, 3); } },
-    };
+  logicstate: b => ({ id: b.part.id, type: 'logicstate', state: {}, order: 1, drive: s => s.drive(b.pin('out'), b.props.state === '1' ? num(b.props.level, 5) : 0, 3), live: () => ({ reading: b.props.state === '1' ? '1' : '0' }) }),
+  logictoggle: b => ({ id: b.part.id, type: 'logictoggle', state: {}, order: 1, drive: s => s.drive(b.pin('out'), b.sim.key(b.part.id, 'btn') ? num(b.props.level, 5) : 0, 3), live: () => ({ reading: b.sim.key(b.part.id, 'btn') ? '1' : '0' }) }),
+  dcsource: b => source(b, b.pin('p'), b.pin('n'), () => Math.max(-60, Math.min(60, num(b.props.volts, 12)))),
+  isource: b => {
+    const P = b.pin('p'), N = b.pin('n');
+    return { id: b.part.id, type: 'isource', state: {}, analog: [isource(N, P, () => num(b.props.amps, 0.01))] };
   },
+  funcgen: b => generator(b, b.pin('out'), b.pin('com')),
+  acsource: b => generator(b, b.pin('a'), b.pin('b')),
   clockgen: b => {
-    const f = Math.max(0.1, Math.min(100_000, parseFloat(b.props.freq) || 1));
+    const f = Math.max(0.01, Math.min(1_000_000, parseFloat(b.props.freq) || 1));
     const duty = Math.max(1, Math.min(99, +b.props.duty || 50)) / 100;
-    const amp = Math.max(1, Math.min(5, parseFloat(b.props.amplitude) || 5));
+    const amp = Math.max(0.1, Math.min(24, parseFloat(b.props.amplitude) || 5));
     const st = b.old?.gen !== undefined ? b.old : { level: 0, gen: 0 };
     const gen = ++st.gen;                                // a rebuild starts a new chain; old timers stop
     const tick = () => {
-      if (st.gen !== gen) return;
+      if (st.gen !== gen) return false;
       st.level ^= 1;
       b.sim.schedule((st.level ? duty : 1 - duty) * 1e6 / f, tick);
     };
@@ -842,85 +990,22 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
   },
 
   // ---------------------------------------------------------- instruments
-  scope: b => {
-    const CH = ['A', 'B', 'C', 'D'];
-    const st = b.old?.tr ? b.old : { tr: CH.map(() => ({ t: [] as number[], v: [] as number[] })) };
-    return {
-      id: b.part.id, type: 'scope', state: st,
-      commit(s) {
-        CH.forEach((c, i) => {
-          const tr = st.tr[i], idx = b.pin(c);
-          const v = s.p(idx) ? s.v(idx) - (s.p(b.pin('GND')) ? s.v(b.pin('GND')) : 0) : NaN;
-          const last = tr.v[tr.v.length - 1];
-          if (tr.v.length && (last === v || (Number.isNaN(last) && Number.isNaN(v)))) return;
-          tr.t.push(s.cycles); tr.v.push(v);
-          if (tr.t.length > 6000) { tr.t.splice(0, 2000); tr.v.splice(0, 2000); }
-        });
-        return false;
-      },
-      live(c) {
-        // screen window: 10 divisions of `timebase` ms, aligned to a rising edge of the trigger channel
-        const tb = Math.max(0.01, parseFloat(b.props.timebase) || 10);
-        const span = (tb * 10 / 1000) * F_CPU;
-        const CH = ['A', 'B', 'C', 'D'];
-        const trig = CH.indexOf(String(b.props.trigger ?? 'A'));
-        let start = c - span;
-        if (trig >= 0) {
-          const edgeBefore = c - span * 0.9;   // wait for 90 % of the window after the edge
-          const tr = st.tr[trig];
-          for (let i = tr.t.length - 1; i > 0 && tr.t[i] > c - span * 4; i--) {
-            if (tr.t[i] <= edgeBefore && tr.v[i] >= 2.5 && !(tr.v[i - 1] >= 2.5)) { start = tr.t[i] - span * 0.1; break; }
-          }
-        }
-        const end = start + span;
-        const clip = (x: number) => Math.max(0, Math.min(1, x));
-        const traces = st.tr.map((tr: { t: number[]; v: number[] }) => {
-          const pts: [number, number][] = [];
-          let i = tr.t.length - 1;
-          while (i > 0 && tr.t[i] > start) i--;
-          if (i > 0) i--;                                   // include the sample just before the window
-          for (; i < tr.t.length; i++) if (tr.t[i] <= end) pts.push([clip((tr.t[i] - start) / span), tr.v[i]]);
-          if (pts.length) pts.push([1, pts[pts.length - 1][1]]);
-          return pts;
-        });
-        // measurements over the visible window, per channel
-        const scope = st.tr.map((tr: { t: number[]; v: number[] }, i: number) => {
-          let min = Infinity, max = -Infinity, sum = 0, n = 0;
-          let rises = 0, first = -1, last = -1;
-          let prev: number | null = null;
-          for (let j = 0; j < tr.t.length; j++) {
-            const t = tr.t[j], v = tr.v[j];
-            if (t < start || t > end || Number.isNaN(v)) { prev = null; continue; }
-            min = Math.min(min, v); max = Math.max(max, v); sum += v; n++;
-            if (prev !== null && v >= 2.5 && prev < 2.5) { rises++; if (first < 0) first = t; last = t; }
-            prev = v;
-          }
-          const hz = rises > 1 ? ((rises - 1) * F_CPU) / (last - first) : 0;
-          return { on: b.props[`ch${CH[i]}`] !== false, vpp: n ? max - min : 0, min: n ? min : 0, max: n ? max : 0, mean: n ? sum / n : 0, hz };
-        });
-        const a = scope[0];
-        const reading = a.hz > 0 ? (a.hz >= 1000 ? `${(a.hz / 1000).toFixed(2)} kHz` : `${a.hz.toFixed(a.hz < 10 ? 2 : 1)} Hz`) : '';
-        return { traces, scope, reading } as PartLive;
-      },
-    };
-  },
-  // ---------------------------------------------------------- instruments
+  scope: b => scopeBehaviour(b),
   voltmeter: b => {
-    // `av`/`av2` integrate the raw pin voltage over 50 ms so a low-frequency square wave is measured too
-    const st = b.old?.avg ? b.old : { avg: new Avg(b.now), av: new Avg(b.now, 8e5), av2: new Avg(b.now, 8e5), ok: false, v: 0, acPwm: null as number | null };
+    // DC: time average over 40 ms (like a real meter's integration); AC: true RMS of the varying part over 50 ms
+    const st = b.old?.avg ? b.old : { avg: new Avg(b.now, 640_000), av: new Avg(b.now, 8e5), av2: new Avg(b.now, 8e5), ok: false, acPwm: null as number | null };
     const P = b.pin('p'), N = b.pin('n');
     return {
       id: b.part.id, type: 'voltmeter', state: st,
+      analog: [resistor(P, N, () => 10e6)],      // 10 MΩ input resistance
       commit(s) {
         st.ok = s.p(P) > 0 && s.p(N) > 0;
         const pwm = s.pwm(P) ?? s.pwm(N);
         const duty = pwm?.duty ?? 1;
         const level = st.ok ? s.v(P) - s.v(N) : 0;
-        st.v = level * duty;
-        // a PWM pin holds one level and varies its duty, so the ripple follows Vpk·√(d(1−d));
-        // a pin that actually swings (clock, square wave) is integrated directly
+        // a PWM pin holds one level and varies its duty, so the ripple follows Vpk·√(d(1−d))
         st.acPwm = pwm && duty < 1 ? level * Math.sqrt(Math.max(0, duty * (1 - duty))) : null;
-        st.avg.set(st.v, s.cycles);
+        st.avg.set(level * duty, s.cycles);
         st.av.set(level, s.cycles); st.av2.set(level * level, s.cycles);
         return false;
       },
@@ -932,6 +1017,107 @@ const BEHAVIOURS: Record<string, (b: B) => Inst> = {
         }
         return { reading: `${st.avg.sample(c).toFixed(2)} V` };
       },
+    };
+  },
+  ammeter: b => {
+    const P = b.pin('p'), N = b.pin('n');
+    const r = resistor(P, N, () => 0.01);
+    const st = b.old?.avg ? b.old : { avg: new Avg(b.now, 640_000), av: new Avg(b.now, 8e5), av2: new Avg(b.now, 8e5), ok: false, i: 0 };
+    return {
+      id: b.part.id, type: 'ammeter', state: st, analog: [r],
+      commit(s) {
+        const i = s.a ? r.i(s.a) : NaN;
+        st.ok = Number.isFinite(i);
+        st.i = st.ok ? i * ((s.pwm(P) ?? s.pwm(N))?.duty ?? 1) : 0;
+        st.avg.set(st.i, s.cycles); st.av.set(st.i, s.cycles); st.av2.set(st.i * st.i, s.cycles);
+        return false;
+      },
+      live(c) {
+        if (!st.ok) return { reading: '— A' };
+        if (b.props.mode === 'AC (RMS)') return { reading: `${fmtA(Math.sqrt(Math.max(0, st.av2.sample(c) - st.av.sample(c) ** 2)))}~` };
+        const i = st.avg.sample(c);
+        return { reading: fmtA(Math.abs(i) < 5e-7 ? 0 : i), amps: i };
+      },
+    };
+  },
+  buttonnc: b => SWITCH(b, 'a', 'b', () => !b.sim.key(b.part.id, 'btn')),
+
+  // ---------------------------------------------------------- analog ICs
+  opamp: b => {
+    // LM358-style: open-loop gain 100 000, output swings from V− + 0.02 V up to V+ − 1.5 V
+    const IP = b.pin('inp'), IN = b.pin('inn'), O = b.pin('out'), VP = b.pin('vp'), VN = b.pin('vn');
+    const gain = 1e5, hiDrop = b.props.rail === 'rail-to-rail' ? 0.05 : 1.5, loDrop = b.props.rail === 'rail-to-rail' ? 0.05 : 0.02;
+    const st = { mode: 0 as -1 | 0 | 1, k: -1 };
+    const dev: AnalogDev = {
+      pins: [IP, IN, O, VP, VN],
+      edges: () => [[O, VN, true], [VP, VN]],
+      stamp(m) {
+        if (!m.known(VP) || !m.known(VN) || m.v(VP) - m.v(VN) < 1) { st.k = -1; return; }   // unpowered: output floats
+        if (!m.known(IP) || !m.known(IN)) st.mode = -1;
+        st.k = st.mode === 1 ? m.V(O, VP, -hiDrop) : st.mode === -1 ? m.V(O, VN, loDrop) : m.VCVS(O, VN, IP, IN, gain, 0);
+        m.G(VP, VN, 1e-3);                        // ≈1 mA quiescent supply current
+      },
+      update(m) {
+        const vo = m.v(O), vp = m.v(VP), vn = m.v(VN), d = m.v(IP) - m.v(IN);
+        if (Number.isNaN(vo) || Number.isNaN(vp) || Number.isNaN(vn)) return false;
+        let mode = st.mode;
+        if (st.mode === 0) { if (vo > vp - hiDrop) mode = 1; else if (vo < vn + loDrop) mode = -1; }
+        else if (st.mode === 1) { if (!(d > 0) || gain * d + vn < vp - hiDrop) mode = 0; }
+        else if (Number.isFinite(d) && d > 0 && gain * d + vn > vn + loDrop) mode = 0;
+        if (mode === st.mode) return false;
+        st.mode = mode; return true;
+      },
+    };
+    return { id: b.part.id, type: 'opamp', state: st, analog: [dev] };
+  },
+  lm317: b => {
+    // adjustable regulator: OUT − ADJ = 1.25 V while IN − OUT ≥ 1.5 V dropout
+    const I = b.pin('IN'), A = b.pin('ADJ'), O = b.pin('OUT');
+    const st = { drop: false };
+    const dev: AnalogDev = {
+      pins: [I, A, O],
+      edges: () => [[I, O, true], [O, A]],
+      stamp(m) {
+        if (!m.known(I) || Number.isNaN(m.v(I))) return;
+        if (st.drop || !m.known(A)) m.V(I, O, 1.5); else m.regulate(I, O, O, A, 1.25);
+      },
+      update(m) {
+        const vi = m.v(I), vo = m.v(O), va = m.v(A);
+        if (Number.isNaN(vi) || Number.isNaN(vo)) return false;
+        const drop = st.drop ? !(vo - va > 1.25 + 1e-6) : vi - vo < 1.5 - 1e-6;
+        if (drop === st.drop) return false;
+        st.drop = drop; return true;
+      },
+    };
+    return { id: b.part.id, type: 'lm317', state: st, analog: [dev] };
+  },
+  ne555: b => {
+    // comparators at ⅓ / ⅔ VCC (or CTRL), SR latch, discharge transistor, push-pull output
+    const pin = b.pin;
+    const st = b.old && 'q' in b.old ? b.old : { q: 0 };
+    const dis = resistor(pin('DIS'), pin('GND'), () => 10);
+    const disDev: AnalogDev = { pins: [pin('TRIG'), pin('THR'), pin('CTRL')], edges: () => (st.q ? [] : dis.edges()), stamp: m => { if (!st.q) dis.stamp(m); } };
+    const ctl = (s: Ctx, pw: { g: number; V: number }) => { const c = s.v(pin('CTRL')); return Number.isFinite(c) && s.p(pin('CTRL')) === 3 ? c - pw.g : (2 / 3) * pw.V; };
+    return {
+      id: b.part.id, type: 'ne555', state: st,
+      analog: [disDev, resistor(pin('CTRL'), pin('GND'), () => 10000), resistor(pin('VCC'), pin('CTRL'), () => 5000)],
+      drive(s) {
+        const pw = powered(s, pin('VCC'), pin('GND'));
+        if (pw) s.drive(pin('OUT'), st.q ? pw.g + Math.max(0, pw.V - 1.5) : pw.g, 3);
+      },
+      commit(s) {
+        const pw = powered(s, pin('VCC'), pin('GND'));
+        if (!pw) return false;
+        const before = st.q;
+        const hi = ctl(s, pw), lo = hi / 2;
+        const trig = s.v(pin('TRIG')) - pw.g, thr = s.v(pin('THR')) - pw.g;
+        const rst = s.p(pin('RESET')) > 0 && s.v(pin('RESET')) - pw.g < 0.7;
+        if (rst) st.q = 0;
+        else if (trig < lo) st.q = 1;
+        else if (thr > hi) st.q = 0;
+        return st.q !== before;
+      },
+      live: () => ({ on: !!st.q }),
     };
   },
   probe: b => {
@@ -958,16 +1144,40 @@ function i2cTarget(b: B, addr: () => number, h: { start?(read: boolean): void; w
 
 function potBehaviour(b: B): Inst {
   const G = b.pin('gnd'), S = b.pin('sig'), V = b.pin('vcc');
-  const pos = Math.max(0, Math.min(100, +b.props.position)) / 100;
+  const pos = Math.max(0, Math.min(100, num(b.props.position, 50))) / 100;
+  const R = Math.max(1, num(b.props.ohms, 10000));
+  const taper = b.props.taper === 'log' ? (x: number) => (Math.pow(10, 2 * x) - 1) / 99 : (x: number) => x;
+  const k = taper(pos);
+  return { id: b.part.id, type: b.part.type, state: {}, analog: [resistor(V, S, () => R * (1 - k)), resistor(S, G, () => R * k)] };
+}
+/** one-way conduction anode → cathode with a forward drop; zener > 0 adds reverse breakdown */
+function diodeBehaviour(b: B, drop: number, zener = 0): Inst {
+  const d = diode(b.pin('a'), b.pin('k'), drop, zener ? 2 : 0.5, zener);
+  const st = { i: 0 };
   return {
-    id: b.part.id, type: b.part.type, state: {},
-    prop(s) { if (s.p(G) >= 2 && s.p(V) >= 2 && s.p(S) < 2) { s.set(S, s.v(G) + (s.v(V) - s.v(G)) * pos, 2); return true; } return false; },
+    id: b.part.id, type: b.part.type, state: st, analog: [d],
+    commit(s) { const i = s.a ? d.i(s.a) : 0; st.i = Number.isFinite(i) ? i : 0; return false; },
+    live: () => ({ amps: st.i }),
   };
 }
-/** one-way conduction anode → cathode with a fixed forward drop (silicon 0.7 V, Schottky 0.3 V) */
-function diodeBehaviour(b: B, drop: number): Inst {
-  const A = b.pin('a'), K = b.pin('k');
-  return { id: b.part.id, type: b.part.type, state: {}, prop(s) { if (s.p(A) >= 2 && s.p(K) < 2) { s.set(K, s.v(A) - drop, 2, s.pwm(A)); return true; } return false; } };
+/** capacitor; vmax > 0 = electrolytic (polarised, voltage rating) */
+function capBehaviour(b: B, a: string, c: string, vmax: number): Inst {
+  const A = b.pin(a), C = b.pin(c);
+  const st = b.old && 'v' in b.old ? b.old : { v: 0, dv: 0, i: 0, rev: false, over: false };
+  const cap = capacitor(A, C, () => num(b.props.farads, 1e-7), st);
+  return {
+    id: b.part.id, type: b.part.type, state: st, analog: [cap], reactive: true,
+    commit(s) {
+      if (!s.a) return false;
+      const v = s.a.v(A) - s.a.v(C);
+      if (Number.isFinite(v)) { st.i = cap.i(s.a); st.dv = Math.abs(v - st.v); st.v = v; } else { st.dv = 0; st.i = 0; }
+      if (vmax > 0) { if (st.v < -1) st.rev = true; if (st.v > vmax) st.over = true; }
+      return false;
+    },
+    live: () => ({ amps: st.i, reading: `${st.v.toFixed(2)} V` }),
+    warn: () => (st.rev ? { id: `rev${b.part.id}`, severity: 'error', message: `${b.part.ref} is an electrolytic capacitor wired backwards (− is more positive than +). A real one heats up and can burst – swap its leads.` }
+      : st.over ? { id: `ovc${b.part.id}`, severity: 'warning', message: `${b.part.ref} saw more than its ${vmax} V rating. Use a capacitor rated above the highest voltage in the circuit.` } : null),
+  };
 }
 /** fixed linear regulator: OUT = min(vout, IN − dropout) while IN and GND are connected */
 function regulator(b: B, vout: number, dropout: number): Inst {
@@ -981,14 +1191,46 @@ function regulator(b: B, vout: number, dropout: number): Inst {
     },
   };
 }
-function transistor(b: B, x: string, y: string, cond: (s: Ctx) => boolean): Inst {
-  const st = b.old ?? { on: false };
-  return {
-    id: b.part.id, type: b.part.type, state: st,
-    settle(s) { const on = cond(s); const ch = on !== st.on; st.on = on; return ch; },
-    merge(s) { if (st.on) s.union(b.pin(x), b.pin(y)); },
-    live() { return { on: st.on }; },
-  };
+/**
+ * Function generator / AC source. Sine, triangle and sawtooth are sampled ~40 000 times per second
+ * (at least 24 points per period) and the scope draws straight lines between samples; a square wave switches
+ * exactly at its edges.
+ */
+function generator(b: B, P: number, N: number): Inst {
+  const ac = b.part.type === 'acsource';
+  const wave = ac ? 'sine' : String(b.props.wave ?? 'sine');
+  const f = Math.max(0.01, Math.min(200_000, num(b.props.freq, ac ? 50 : 1000)));
+  const amp = ac ? num(b.props.vrms, 12) * Math.SQRT2 : num(b.props.amp, 2);
+  const off = ac ? 0 : num(b.props.offset, 0);
+  const duty = Math.max(1, Math.min(99, num(b.props.duty, 50))) / 100;
+  const st = b.old?.gen !== undefined ? b.old : { gen: 0, val: 0, t0: b.now, level: 1 };
+  const gen = ++st.gen;
+  const period = F_CPU / f;
+  const phase = (c: number) => ((((c - st.t0) / period) % 1) + 1) % 1;
+  const shape = (ph: number) => (wave === 'triangle' ? (ph < 0.5 ? 4 * ph - 1 : 3 - 4 * ph) : wave === 'sawtooth' ? 2 * ph - 1 : Math.sin(2 * Math.PI * ph));
+  if (wave === 'square') {
+    const ph = phase(b.now);
+    st.level = ph < duty ? 1 : 0;
+    st.val = off + (st.level ? amp : -amp);
+    const tick = () => {
+      if (st.gen !== gen) return false;
+      st.level ^= 1;
+      st.val = off + (st.level ? amp : -amp);
+      b.sim.schedule(((st.level ? duty : 1 - duty) * period) / US, tick);
+    };
+    b.sim.schedule(((st.level ? duty - ph : 1 - ph) * period) / US, tick);
+  } else {
+    const steps = Math.max(24, Math.min(400, Math.round(40_000 / f)));
+    st.val = off + amp * shape(phase(b.now));
+    const tick = () => {
+      if (st.gen !== gen) return false;
+      st.val = off + amp * shape(phase(b.sim.cycles));
+      b.sim.markSmooth();
+      b.sim.schedule(period / steps / US, tick);
+    };
+    b.sim.schedule(period / steps / US, tick);
+  }
+  return source(b, P, N, () => st.val, { state: st, live: () => ({ reading: `${st.val.toFixed(2)} V` }) });
 }
 /** edge-triggered flip-flop with Q, Q̄ and optional active-low S̄ / R̄ (floating = inactive) */
 function flipflop(b: B, onEdge: (st: { q: number; prev: number }, s: Ctx) => void): Inst {
@@ -1011,6 +1253,211 @@ function digitalSensor(b: B, out: string, high: () => boolean): Inst {
   return {
     id: b.part.id, type: b.part.type, state: {},
     drive(s) { const pw = powered(s, b.pin('VCC'), b.pin('GND')); if (pw) s.drive(b.pin(out), high() ? pw.g + pw.V : pw.g, 3); },
+  };
+}
+
+// ===================================================================== oscilloscope
+interface ScopeTrace { t: number[]; v: number[]; sm: number[]; pw: (Pwm | null)[]; seen: number }
+interface Seg { a: number; b: number; v0: number; v1: number; pw: Pwm | null }
+const SCOPE_CH = ['A', 'B', 'C', 'D'];
+
+/** last index with t[i] <= x (−1 if none) */
+function lastAtOrBefore(t: number[], x: number) {
+  let lo = 0, hi = t.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] <= x) lo = m + 1; else hi = m; }
+  return lo - 1;
+}
+
+/** the recorded signal between t0 and t1 as held / linear / PWM segments (NaN = not connected) */
+function scopeSegs(tr: ScopeTrace, t0: number, t1: number, now: number): Seg[] {
+  const out: Seg[] = [];
+  const n = tr.t.length;
+  if (!n) return out;
+  let i = Math.max(0, lastAtOrBefore(tr.t, t0));
+  for (; i < n; i++) {
+    const ti = tr.t[i], tj = i + 1 < n ? tr.t[i + 1] : now;
+    const a = Math.max(ti, t0), b = Math.min(tj, t1);
+    if (ti > t1) break;
+    if (b <= a) continue;
+    const vi = tr.v[i];
+    if (i + 1 < n && tr.sm[i + 1] && !Number.isNaN(vi) && !Number.isNaN(tr.v[i + 1]) && tj > ti) {
+      const vj = tr.v[i + 1], at = (t: number) => vi + ((vj - vi) * (t - ti)) / (tj - ti);
+      out.push({ a, b, v0: at(a), v1: at(b), pw: null });
+    } else out.push({ a, b, v0: vi, v1: vi, pw: tr.pw[i] });
+  }
+  return out;
+}
+
+function scopeBehaviour(b: B): Inst {
+  const st = b.old?.tr?.[0]?.sm ? b.old : {
+    tr: SCOPE_CH.map((): ScopeTrace => ({ t: [], v: [], sm: [], pw: [], seen: 0 })),
+    frozen: null as PartLive | null, lastStart: -1,
+  };
+  const G = b.pin('GND');
+  const props = b.props;
+  return {
+    id: b.part.id, type: 'scope', state: st,
+    commit(s) {
+      const g = s.p(G) ? s.v(G) : 0;
+      SCOPE_CH.forEach((c, i) => {
+        const tr = st.tr[i], idx = b.pin(c);
+        const v = s.p(idx) ? s.v(idx) - g : NaN;
+        const pwm = s.pwm(idx);
+        const pw = pwm && pwm.duty < 1 ? pwm : null;
+        const n = tr.t.length, last = tr.v[n - 1], lastPw = tr.pw[n - 1];
+        const same = n > 0 && (last === v || (Number.isNaN(last) && Number.isNaN(v))) && (lastPw?.duty === pw?.duty && lastPw?.freq === pw?.freq);
+        if (same) { tr.seen = s.cycles; return; }
+        if (n && tr.t[n - 1] === s.cycles) { tr.v[n - 1] = v; tr.pw[n - 1] = pw; tr.sm[n - 1] = tr.sm[n - 1] && s.smooth ? 1 : 0; tr.seen = s.cycles; return; }
+        // a ramp starts where the signal was last seen unchanged, not at the previous change
+        if (s.smooth && n && tr.seen > tr.t[n - 1]) { tr.t.push(tr.seen); tr.v.push(last); tr.sm.push(0); tr.pw.push(lastPw); }
+        tr.t.push(s.cycles); tr.v.push(v); tr.sm.push(s.smooth ? 1 : 0); tr.pw.push(pw);
+        tr.seen = s.cycles;
+        if (tr.t.length > 120_000) { tr.t.splice(0, 40_000); tr.v.splice(0, 40_000); tr.sm.splice(0, 40_000); tr.pw.splice(0, 40_000); }
+      });
+      return false;
+    },
+    live(c) {
+      if (props.run === false && st.frozen) return st.frozen;
+      const tb = Math.max(1e-4, num(props.timebase, 10));         // ms per division
+      const span = (tb * 10 / 1000) * F_CPU;
+      const trigCh = SCOPE_CH.indexOf(String(props.trigger ?? 'A'));
+      const falling = props.slope === 'falling';
+      const normal = props.trigmode === 'normal';
+      let start = c - span, level = NaN, triggered = false;
+      if (trigCh >= 0) {
+        const tr = st.tr[trigCh];
+        // trigger level: fixed, or 50 % of the signal over the last few screens
+        if (props.trigauto === false) level = num(props.triglevel, 2.5);
+        else {
+          let lo = Infinity, hi = -Infinity;
+          for (const sg of scopeSegs(tr, c - 3 * span, c, c)) {
+            if (Number.isNaN(sg.v0)) continue;
+            if (sg.pw) { lo = Math.min(lo, 0, sg.v0); hi = Math.max(hi, sg.v0); }
+            else { lo = Math.min(lo, sg.v0, sg.v1); hi = Math.max(hi, sg.v0, sg.v1); }
+          }
+          level = hi - lo > 1e-3 ? (lo + hi) / 2 : NaN;
+        }
+        const latest = c - 0.9 * span;                 // the trigger sits at 10 % of the screen
+        const n = tr.t.length;
+        let i = lastAtOrBefore(tr.t, latest);
+        if (!Number.isNaN(level) && i >= 0 && tr.pw[i] && tr.v[i] > level) {
+          // hardware PWM: edges are at known times
+          const P = F_CPU / tr.pw[i]!.freq, d = tr.pw[i]!.duty;
+          const k = Math.floor(latest / P);
+          let tc = falling ? (k + d) * P : k * P;
+          if (tc > latest) tc -= P;
+          if (tc >= tr.t[i]) { start = tc - 0.1 * span; triggered = true; }
+        }
+        if (!Number.isNaN(level) && !triggered) {
+          // newest crossing at or before `latest`; the ramp into sample j is linear when it is a smooth sample
+          if (i < n - 1) i++;
+          for (let j = i, guard = 0; j > 0 && guard < 50_000 && tr.t[j] > c - 6 * span; j--, guard++) {
+            const v0 = tr.v[j - 1], v1 = tr.v[j];
+            if (Number.isNaN(v0) || Number.isNaN(v1)) continue;
+            const cross = falling ? v0 > level && v1 <= level : v0 < level && v1 >= level;
+            if (!cross) continue;
+            const tc = tr.sm[j] ? tr.t[j - 1] + ((level - v0) / (v1 - v0)) * (tr.t[j] - tr.t[j - 1]) : tr.t[j];
+            if (tc > latest) continue;
+            start = tc - 0.1 * span; triggered = true; break;
+          }
+        }
+        if (!triggered && normal && st.lastStart >= 0 && st.lastStart > c - 50 * span) start = st.lastStart;
+        if (triggered) st.lastStart = start;
+      }
+      const end = start + span;
+
+      const traces: [number, number][][] = [];
+      const stats = st.tr.map((tr: ScopeTrace, ch: number) => {
+        const segs = scopeSegs(tr, start, end, c);
+        // ---------- measurements (time weighted)
+        let T = 0, sum = 0, sq = 0, lo = Infinity, hi = -Infinity, pwHz = 0, pwDuty = 0;
+        for (const sg of segs) {
+          if (Number.isNaN(sg.v0) || Number.isNaN(sg.v1)) continue;
+          const d = sg.b - sg.a;
+          if (sg.pw) {
+            const L = sg.v0, du = sg.pw.duty;
+            T += d; sum += L * du * d; sq += L * L * du * d; lo = Math.min(lo, 0, L); hi = Math.max(hi, 0, L);
+            pwHz = sg.pw.freq; pwDuty = du;
+          } else {
+            T += d; sum += ((sg.v0 + sg.v1) / 2) * d; sq += ((sg.v0 * sg.v0 + sg.v0 * sg.v1 + sg.v1 * sg.v1) / 3) * d;
+            lo = Math.min(lo, sg.v0, sg.v1); hi = Math.max(hi, sg.v0, sg.v1);
+          }
+        }
+        const ok = T > 0;
+        const mean = ok ? sum / T : 0, rms = ok ? Math.sqrt(Math.max(0, sq / T)) : 0, vpp = ok ? hi - lo : 0;
+        // frequency and duty from crossings of the 50 % level, with 10 % hysteresis
+        let hz = 0, duty = 0;
+        if (pwHz && segs.every(sg => sg.pw || Number.isNaN(sg.v0))) { hz = pwHz; duty = pwDuty; }
+        else if (ok && vpp > 0.02) {
+          const mid = (lo + hi) / 2, h = vpp * 0.1;
+          let state = 0;                                   // 0 unknown, 1 high, −1 low
+          const rises: number[] = [], falls: number[] = [];
+          const at = (sg: Seg, v: number) => (sg.v1 === sg.v0 ? sg.a : sg.a + ((v - sg.v0) / (sg.v1 - sg.v0)) * (sg.b - sg.a));
+          for (const sg of segs) {
+            if (Number.isNaN(sg.v0) || Number.isNaN(sg.v1) || sg.pw) { state = 0; continue; }
+            for (const v of [sg.v0, sg.v1]) {
+              if (state <= 0 && v >= mid + h) { if (state === -1) rises.push(at(sg, mid)); state = 1; }
+              else if (state >= 0 && v <= mid - h) { if (state === 1) falls.push(at(sg, mid)); state = -1; }
+            }
+          }
+          if (rises.length >= 2) {
+            const per = (rises[rises.length - 1] - rises[0]) / (rises.length - 1);
+            hz = F_CPU / per;
+            let hiT = 0, cnt = 0;
+            for (let k = 0; k < rises.length - 1; k++) { const f = falls.find(x => x > rises[k] && x < rises[k + 1]); if (f !== undefined) { hiT += f - rises[k]; cnt++; } }
+            duty = cnt ? hiT / cnt / per : 0;
+          }
+        }
+        // ---------- drawable polyline (x 0..1); NaN breaks the line
+        let pts: [number, number][] = [];
+        const X = (t: number) => (t - start) / span;
+        for (const sg of segs) {
+          if (Number.isNaN(sg.v0)) { pts.push([X(sg.a), NaN]); continue; }
+          if (sg.pw) {
+            const P = F_CPU / sg.pw.freq, d = sg.pw.duty, L = sg.v0;
+            const edges = (sg.b - sg.a) / P;
+            if (edges > 1500) { const n = 600; for (let k = 0; k <= n; k++) pts.push([X(sg.a + ((sg.b - sg.a) * k) / n), k & 1 ? L : 0]); continue; }
+            let t = sg.a;
+            pts.push([X(t), (t / P) % 1 < d ? L : 0]);
+            while (t < sg.b) {
+              const ph = (t / P) % 1;
+              const next = Math.min(sg.b, t + (ph < d ? d - ph : 1 - ph) * P + 1e-6);
+              const v = (t / P) % 1 < d ? L : 0;
+              pts.push([X(next), v]);
+              if (next < sg.b) pts.push([X(next), v === L ? 0 : L]);
+              t = next;
+            }
+            continue;
+          }
+          pts.push([X(sg.a), sg.v0], [X(sg.b), sg.v1]);
+        }
+        if (pts.length > 4000) {
+          // keep the envelope: min and max per screen column
+          const cols = 900, mn = new Array(cols).fill(Infinity), mx = new Array(cols).fill(-Infinity);
+          const col = (x: number) => Math.max(0, Math.min(cols - 1, Math.floor(x * cols)));
+          const put = (k: number, v: number) => { if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; };
+          for (let j = 0; j < pts.length; j++) {
+            const [x, v] = pts[j];
+            if (Number.isNaN(v)) continue;
+            put(col(x), v);
+            // a line to the next point covers every column in between (a slow ramp or a held level)
+            const nx = pts[j + 1];
+            if (!nx || Number.isNaN(nx[1]) || nx[0] <= x) continue;
+            const k0 = col(x), k1 = col(nx[0]);
+            for (let k = k0 + 1; k <= k1; k++) put(k, v + ((nx[1] - v) * (k / cols - x)) / (nx[0] - x));
+          }
+          pts = [];
+          for (let k = 0; k < cols; k++) { if (mn[k] === Infinity) { pts.push([k / cols, NaN]); continue; } pts.push([k / cols, mn[k]], [(k + 0.5) / cols, mx[k]]); }
+        }
+        traces.push(pts);
+        return { on: props[`ch${SCOPE_CH[ch]}`] !== false, vpp, min: ok ? lo : 0, max: ok ? hi : 0, mean, rms, hz, duty };
+      });
+      const a = stats[0];
+      const reading = a.hz > 0 ? (a.hz >= 1000 ? `${(a.hz / 1000).toFixed(2)} kHz` : `${a.hz.toFixed(a.hz < 10 ? 2 : 1)} Hz`) : '';
+      const live: PartLive = { traces, scope: stats, reading, trig: { ch: trigCh, level, triggered, x: 0.1 } };
+      st.frozen = live;
+      return live;
+    },
   };
 }
 
@@ -1072,6 +1519,16 @@ export class Simulator {
 
   private lvl = new Float64Array(0);
   private root = new Int32Array(0);
+  /** per pin: level / priority from the previous solve, read by drivers whose input is solved later */
+  private prevV = new Float64Array(0);
+  private prevP = new Int8Array(0);
+  private smoothFlag = false;
+  /** cycle count of the last analog time step */
+  private analogT = 0;
+  private reactive: Inst[] = [];
+  private tick = { gen: 0, dt: 5, at: -1 };      // dt in µs
+  /** the next solve samples a continuously changing signal (scope draws a line to it, capacitors integrate) */
+  markSmooth() { this.smoothFlag = true; }
   private shorts = new Set<string>();
   private overV = new Map<string, number>();
   private floatIn = new Map<string, number>();
@@ -1101,23 +1558,24 @@ export class Simulator {
   }
 
   /** Run fn `us` microseconds of simulated time from now (needs firmware running). */
-  schedule(us: number, fn: () => void) {
+  /** run fn after `us` microseconds and re-solve the circuit; fn may return false to say it did nothing */
+  schedule(us: number, fn: () => void | boolean) {
     const cycles = Math.max(1, Math.round(us * US));
-    if (this.cpu && this.hasProgram) { this.cpu.addClockEvent(() => { fn(); this.solve(); }, cycles); return; }
+    if (this.cpu && this.hasProgram) { this.cpu.addClockEvent(() => { if (fn() !== false) this.solve(); }, cycles); return; }
     // no firmware running: keep our own timeline (clock generators etc. in plain logic circuits)
     const ev = { t: this.cycles + cycles, fn };
     let i = this.events.length;
     while (i > 0 && this.events[i - 1].t > ev.t) i--;
     this.events.splice(i, 0, ev);
   }
-  private events: { t: number; fn: () => void }[] = [];
+  private events: { t: number; fn: () => void | boolean }[] = [];
 
   /** run queued circuit events up to `now` (cycles) – used by the idle timeline and the ESP32 runtime */
   fireDue(now: number) {
     let guard = 0;
     while (this.events.length && this.events[0].t <= now && guard++ < 200_000) {
       const ev = this.events.shift()!;
-      ev.fn(); this.solve();
+      if (ev.fn() !== false) this.solve();
     }
   }
 
@@ -1131,6 +1589,7 @@ export class Simulator {
     this.cpu = null;
     this.byId.clear();
     this.esp?.dispose(); this.esp = null; this.i2cCur = null; this.overV.clear(); this.floatIn.clear();
+    this.analogT = 0; this.tick = { gen: this.tick.gen + 1, dt: 5, at: -1 };
     const gen = ++this.espGen;
     const boardPart = this.project.parts.find(p => PARTS[p.type]?.board?.mcu);
     this.mcuKind = boardPart ? (PARTS[boardPart.type].board!.mcu === 'esp32' ? 'esp32' : 'avr') : null;
@@ -1194,6 +1653,8 @@ export class Simulator {
     }
     this.N = this.pinIndex.size;
     this.base = Int32Array.from({ length: this.N }, (_, i) => i);
+    this.prevV = new Float64Array(this.N).fill(NaN);
+    this.prevP = new Int8Array(this.N);
     const find = (x: number) => { while (this.base[x] !== x) { this.base[x] = this.base[this.base[x]]; x = this.base[x]; } return x; };
     for (const w of project.wires) {
       const a = this.pinIndex.get(`${w.a.part}.${w.a.pin}`), b = this.pinIndex.get(`${w.b.part}.${w.b.pin}`);
@@ -1242,22 +1703,57 @@ export class Simulator {
       this.byId.set(p.id, inst);
     }
     this.insts.sort((a, b) => (a.order ?? 5) - (b.order ?? 5));
+    this.reactive = this.insts.filter(x => x.reactive);
     this.solve();
+    if (this.reactive.length) this.kickTicker();
   }
+
+  // ---------------------------------------------------------------- analog time steps
+  /** step simulated time for capacitors / inductors: small steps while they change, up to 2 ms when settled */
+  private kickTicker() {
+    const now = this.cycles;
+    if (this.tick.at >= 0 && this.tick.at - now <= 2 * US && this.tick.dt <= 2) return;
+    const gen = ++this.tick.gen;
+    this.tick.dt = 1;
+    const step = () => {
+      // a superseded step must not solve: that would count as a (non-smooth) event and restart the ticker again
+      if (gen !== this.tick.gen) return false;
+      if (!this.reactive.length) { this.tick.at = -1; return false; }
+      this.markSmooth();
+      const after = () => {
+        if (gen !== this.tick.gen) return;
+        let act = 0;
+        for (const x of this.reactive) act = Math.max(act, (x.state as { dv?: number }).dv ?? 0);
+        this.tick.dt = act > 0.05 ? Math.max(1, this.tick.dt / 2) : act < 0.01 ? Math.min(2000, this.tick.dt * 2) : this.tick.dt;
+        this.tick.at = this.cycles + this.tick.dt * US;
+        this.schedule(this.tick.dt, step);
+      };
+      this.afterSolve = after;
+    };
+    this.tick.at = now + US;
+    this.schedule(1, step);
+  }
+  private afterSolve: (() => void) | null = null;
 
   // ---------------------------------------------------------------- solve
   solve() {
     if (this.solving) { this.again++; return; }
     this.solving = true;
+    const smooth = this.smoothFlag;
+    this.smoothFlag = false;
     try {
       let rounds = 0;
-      do { this.again = 0; this.solveOnce(); } while (this.again && ++rounds < 4);
+      do { this.again = 0; this.solveOnce(smooth && rounds === 0); } while (this.again && ++rounds < 4);
     } finally {
       this.solving = false;
     }
+    const after = this.afterSolve;
+    this.afterSolve = null;
+    after?.();
+    if (!smooth && this.reactive.length) this.kickTicker();
   }
 
-  private solveOnce() {
+  private solveOnce(smooth = false) {
     const N = this.N;
     const par = new Int32Array(N);
     const find = (x: number) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
@@ -1266,21 +1762,43 @@ export class Simulator {
     const pw: (Pwm | undefined)[] = new Array(N);
     const shorts = new Set<string>();
     const cycles = this.cycles;
+    const weak: WeakSource[] = [];
+    // while drivers run, a net nobody has driven yet reads its value from the previous solve (a regulator
+    // fed through a diode, a module powered from a battery …); a mismatch afterwards triggers another pass
+    let driving = false;
+    const consulted: [number, number, number][] = [];
+    const prevV = this.prevV, prevP = this.prevP;
     const ctx: Ctx = {
       find,
       union: (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) par[ra] = rb; },
-      drive: (i, v, p, m) => {
-        const r = find(i);
-        if (p > pr[r]) { lvl[r] = v; pr[r] = p; pw[r] = m; }
-        else if (p === 3 && pr[r] === 3 && Math.abs(lvl[r] - v) > 0.01) shorts.add(`Short circuit at ${this.pinLabel[i]}: net driven to both ${+lvl[r].toFixed(2)} V and ${+v.toFixed(2)} V`);
+      drive: (i, v, p, m, r) => {
+        const rt = find(i);
+        if (p < 3) weak.push({ pin: i, v, r: r ?? 20_000 });
+        if (p > pr[rt]) { lvl[rt] = v; pr[rt] = p; pw[rt] = m; }
+        else if (p === 3 && pr[rt] === 3 && Math.abs(lvl[rt] - v) > 0.01) shorts.add(`Short circuit at ${this.pinLabel[i]}: net driven to both ${+lvl[rt].toFixed(2)} V and ${+v.toFixed(2)} V`);
       },
       set: (i, v, p, m) => { const r = find(i); lvl[r] = v; pr[r] = p; pw[r] = m; },
       pwm: i => pw[find(i)],
-      v: i => { const r = find(i); return pr[r] ? lvl[r] : NaN; },
-      p: i => pr[find(i)],
+      v: i => {
+        const r = find(i);
+        if (pr[r]) return lvl[r];
+        if (driving) { consulted.push([i, prevV[i], prevP[i]]); return prevP[i] ? prevV[i] : NaN; }
+        return NaN;
+      },
+      p: i => {
+        const r = find(i);
+        if (pr[r]) return pr[r];
+        if (driving) { consulted.push([i, prevV[i], prevP[i]]); return prevP[i]; }
+        return 0;
+      },
       hi: i => { const r = find(i); return pr[r] && lvl[r] >= 2.5 ? 1 : 0; },
       cycles,
+      smooth,
+      a: null,
     };
+    const devs: AnalogDev[] = [];
+    for (const x of this.insts) if (x.analog) devs.push(...x.analog);
+    const dt = (smooth ? Math.max(1, cycles - this.analogT) : 1) / F_CPU;
 
     const mcuState = new Map<string, PinState>();
     const run = this.cpu && this.hasProgram;
@@ -1291,6 +1809,7 @@ export class Simulator {
       par.set(this.base);
       for (const x of this.insts) x.merge?.(ctx);
       lvl.fill(NaN); pr.fill(0); pw.fill(undefined); shorts.clear();
+      weak.length = 0; consulted.length = 0; driving = true;
       for (const g of this.mcuGnd) ctx.drive(g, 0, 3);
       for (const s of this.mcuPower) ctx.drive(s.idx, s.v, 3);
       if (run) for (const m of this.mcuPins) {
@@ -1309,15 +1828,37 @@ export class Simulator {
         else if (ps.mode & 0x08) ctx.drive(m.idx, 0, 1);
       }
       for (const x of this.insts) x.drive?.(ctx);
+      driving = false;
       for (let k = 0; k < 12; k++) { let ch = false; for (const x of this.insts) if (x.prop?.(ctx)) ch = true; if (!ch) break; }
+      // ---- analog network
+      ctx.a = null;
+      if (devs.length) {
+        const m = Mna.run(find, devs, r => (pr[r] === 3 ? lvl[r] : undefined), weak.filter(w => pr[find(w.pin)] !== 3), dt);
+        const cpw = new Map<number, Pwm>();
+        for (const [r, c] of m.comp) if (pw[r] && pr[r] === 3) cpw.set(c, pw[r]!);
+        for (const [r, v] of m.solved()) {
+          lvl[r] = v; pr[r] = 2;
+          const p = cpw.get(m.comp.get(r)!);
+          if (p) pw[r] = p;
+        }
+        ctx.a = m;
+      }
       let unstable = false;
       for (const x of this.insts) if (x.settle?.(ctx)) unstable = true;
-      if (!unstable) break;
+      // values the drivers read from the previous solve must match this one
+      let stale = false;
+      for (const [i, v, p] of consulted) {
+        const r = find(i), nv = pr[r] ? lvl[r] : NaN;
+        if ((pr[r] ? 1 : 0) !== (p ? 1 : 0) || (pr[r] && Math.abs(nv - v) > 1e-6)) { stale = true; break; }
+      }
+      if (stale || unstable) for (let i = 0; i < N; i++) { const r = find(i); prevV[i] = lvl[r]; prevP[i] = pr[r]; }
+      if (!unstable && !stale) break;
     }
 
     const root = new Int32Array(N);
     for (let i = 0; i < N; i++) root[i] = find(i);
     for (let i = 0; i < N; i++) if (!pr[i]) lvl[i] = NaN;
+    for (let i = 0; i < N; i++) { prevV[i] = lvl[root[i]]; prevP[i] = pr[root[i]]; }
     this.lvl = lvl; this.root = root; this.shorts = shorts;
 
     if (run) {
@@ -1354,6 +1895,7 @@ export class Simulator {
     }
     let outputsChanged = false;
     for (const x of this.insts) if (x.commit?.(ctx)) outputsChanged = true;
+    this.analogT = cycles;
     if (outputsChanged) this.again++;
   }
 
@@ -1371,9 +1913,9 @@ export class Simulator {
       let guard = 0;
       while (this.events.length && this.events[0].t <= target && guard++ < 200_000) {
         const ev = this.events.shift()!;
-        this.idleCycles = ev.t; ev.fn(); this.solve();
+        this.idleCycles = ev.t; if (ev.fn() !== false) this.solve();
       }
-      this.idleCycles = target; this.solve();
+      this.idleCycles = target; this.markSmooth(); this.solve();
       return want;
     }
     const cpu = this.cpu;
@@ -1395,6 +1937,8 @@ export class Simulator {
   }
 
   snapshot(): SimSnapshot {
+    // looking at the circuit changes nothing in it: a smooth solve keeps the analog time steps running
+    this.markSmooth();
     this.solve();
     const cycles = this.cycles;
     const parts: Record<string, PartLive> = {};
@@ -1421,6 +1965,10 @@ export class Simulator {
         if (wired.length) hw.push({ id: `fl${name}`, severity: 'warning', message: `${ref} ${name} is an INPUT that floats when ${wired.map(([k]) => this.project.parts.find(p => p.id === k.split('.')[0])?.ref).filter(Boolean).join(', ')} is open. A real pin would read random values – use INPUT_PULLUP (switch to GND) or add a 10 kΩ pull-down.`, partId: this.espBoardId ?? undefined });
       }
       for (const [k, m] of this.esp.warnings) hw.push({ id: `esp${k}`, severity: k.startsWith('out') || k.startsWith('flash') ? 'error' : 'warning', message: m, partId: this.espBoardId ?? undefined });
+    }
+    for (const x of this.insts) {
+      const w = x.warn?.();
+      if (w) hw.push({ ...w, partId: x.id });
     }
     return { time: cycles / F_CPU, cycles, hasProgram: this.hasProgram, parts, burned, volts, shorts: [...this.shorts], hw };
   }
