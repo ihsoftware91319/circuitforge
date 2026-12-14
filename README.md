@@ -53,9 +53,9 @@ Sensor values (temperature, distance, light, gas…) are sliders in the Properti
 
 **Breadboard:** hole pitch is 20 units, the same as the DIP chips and modules, so chips straddle the centre gap and every library part lines up. Dropping or dragging a part near the board snaps its pins into the holes, a board carries the parts plugged into it, and the checker warns when a part has two pins in the same strip (shorted out). Parts with schematic-style or off-pitch pins (gates, scope, L298N) are not meant to be plugged in; use wires for those.
 
-**Editor:** fuzzy search by function, favorites, recents, Ctrl+K palette, undo/redo, auto-routed wires with manual bends (click empty space while wiring), net highlight, outline, inspector with live pin voltages, light/dark theme.
+**Editor:** fuzzy search by function, favorites, recents, Ctrl+K palette, undo/redo, auto-routed wires with manual bends (click empty space while wiring), wire-to-wire connections (finish a wire anywhere on another wire, or drag a new wire out of the middle of one: a junction dot joins them; deleting a branch dissolves the dot), net highlight, outline, inspector with live pin voltages, light/dark theme.
 
-**Instruments & checks:** logic analyzer, serial monitor, wires coloured by voltage, ERC (shorts, 3.3 V/5 V tied, LED without resistor, motor on a GPIO pin, floating pins).
+**Instruments & checks:** logic analyzer, serial monitor, wires coloured by voltage, ERC (shorts, 3.3 V/5 V tied, LED without resistor, motor on a GPIO pin, floating pins, a transistor whose base/gate only reaches GND).
 
 ## Deploying (Vercel)
 

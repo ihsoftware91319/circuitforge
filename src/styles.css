@@ -63,6 +63,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-bg);
 .wire { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .wire.preview { stroke: var(--accent); stroke-dasharray: 5 4; }
 .wire-hit { fill: none; stroke: transparent; stroke-width: 12; }
+.canvas.wiring .wiregrp:hover .wire-hit { stroke: var(--accent); stroke-opacity: .35; }
 .wire-sel { fill: none; stroke: var(--accent); stroke-width: 6; opacity: .35; }
 .pin { fill: var(--canvas); stroke: var(--muted); stroke-width: 1.4; } .pin.on { fill: var(--wire); stroke: var(--wire); } .pin.hot { fill: var(--accent); stroke: var(--accent); }
 .selbox { fill: var(--accent-bg); stroke: var(--accent); stroke-dasharray: 4 3; pointer-events: none; }

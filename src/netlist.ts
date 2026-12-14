@@ -101,6 +101,37 @@ export function runErc(project: Project): Problem[] {
     }
   }
 
+  // a transistor whose control pin can only reach GND (through resistors) never switches on
+  const THROUGH = new Set(['resistor', 'pot', 'slidepot', 'photores', 'ntc', 'ammeter', 'fuse', 'inductor', 'junction']);
+  const INSTR = new Set(['voltmeter', 'scope', 'probe']);
+  const groundLike = (k: string) => isGnd(k) || (['battery', 'dcsource'].includes(defOf(k)?.type ?? '') && pinOf(k) === 'n');
+  for (const p of project.parts) {
+    const ctl = p.type === 'npn' || p.type === 'tip120' ? 'b' : p.type === 'nmos' ? 'g' : null;
+    if (!ctl) continue;
+    const start = netOf.get(`${p.id}.${ctl}`);
+    if (!start || (members.get(start)?.length ?? 0) < 2) continue;
+    const seen = new Set([start]), queue = [start], via: string[] = [];
+    let ground = false, drive = false;
+    while (queue.length && !drive) {
+      for (const k of members.get(queue.shift()!)!) {
+        const d = defOf(k), part = byId.get(k.split('.')[0]);
+        if (!d || !part || d.holes || part.id === p.id || INSTR.has(d.type)) continue;
+        if (groundLike(k)) { ground = true; continue; }
+        if (THROUGH.has(d.type)) {
+          if (d.type !== 'junction' && !via.includes(part.ref)) via.push(part.ref);
+          for (const q of d.pins) { const n = netOf.get(`${part.id}.${q.id}`); if (n && !seen.has(n)) { seen.add(n); queue.push(n); } }
+          continue;
+        }
+        drive = true; break;
+      }
+    }
+    if (ground && !drive) {
+      const what = ctl === 'b' ? 'base' : 'gate';
+      out.push({ id: `offctl-${p.id}`, severity: 'warning', partId: p.id,
+        message: `${p.ref}: its ${what} only connects to GND${via.length ? ` (through ${via.join(', ')})` : ''}, so it never turns on and whatever it switches stays off. Connect the ${what} resistor to the + supply, a switch or a microcontroller pin instead.` });
+    }
+  }
+
   out.push(...hardwareChecks(project, netOf, members));
   return out;
 }

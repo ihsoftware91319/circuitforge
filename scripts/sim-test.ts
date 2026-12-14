@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXAMPLES } from '../src/examples/projects';
 import { Simulator } from '../src/sim/engine';
-import { PARTS } from '../src/parts';
-import { runErc } from '../src/netlist';
+import { PARTS, PART_LIST } from '../src/parts';
+import { buildNets, runErc } from '../src/netlist';
+import { pruneJunctions, splitWire } from '../src/junction';
 import { magnet, plugLinks, pluggedInto } from '../src/breadboard';
 import { MqttBridge, PacketReader, mqttPackets } from '../src/sim/bridge';
 import { MqttBroker } from '../src/sim/mqtt';
@@ -576,6 +577,36 @@ const idle = (s: Simulator, ms: number) => { for (let t = 0; t < ms; t += 5) s.a
   setProp(p, s, 'sc', { run: false }); s.snapshot(); idle(s, 100);
   const a = JSON.stringify(s.snapshot().parts['sc'].traces); idle(s, 37);
   check('scope Stop freezes the screen', a === JSON.stringify(s.snapshot().parts['sc'].traces));
+}
+{
+  // a user's LED switch: base resistor tied to GND by mistake -> transistor off, ERC explains it
+  const parts = ['b:battery:volts=4.9', 'g:gnd', 'r1:resistor:ohms=330', 'l:led', 'q:npn', 'r3:resistor:ohms=10000', 'sc:scope'];
+  const bad = circuit(parts, ['b.p-r1.a', 'r1.b-l.a', 'l.k-q.c', 'q.e-g.g', 'r3.a-q.b', 'r3.b-g.g', 'b.n-g.g', 'l.k-sc.A', 'sc.GND-g.g']);
+  const s1 = new Simulator(bad, ''); idle(s1, 50);
+  const warn = runErc(bad).find(x => x.id === 'offctl-q');
+  check('NPN with its base resistor to GND stays off, LED dark', (live(s1, 'l').duty ?? 1) < 0.01);
+  check('…and the checker explains the base only reaches GND', !!warn && /base only connects to GND \(through R3\)/.test(warn.message), warn?.message);
+  const good = circuit(parts, ['b.p-r1.a', 'r1.b-l.a', 'l.k-q.c', 'q.e-g.g', 'r3.a-q.b', 'r3.b-b.p', 'b.n-g.g', 'l.k-sc.A', 'sc.GND-g.g']);
+  const s2 = new Simulator(good, ''); idle(s2, 50);
+  check('base resistor to + instead: transistor saturates, LED lights', (live(s2, 'l').duty ?? 0) > 0.9 && !runErc(good).some(x => x.id === 'offctl-q'), String(live(s2, 'l').duty));
+  check('examples raise no "transistor never turns on" warning', EXAMPLES.every(e => !runErc(load(e.id)).some(x => x.id.startsWith('offctl-'))));
+}
+{
+  // wire-to-wire: a junction on the R -> LED wire, a voltmeter connected to it
+  let p = circuit(['v:vcc', 'g:gnd', 'r:resistor:ohms=220', 'l:led', 'm:voltmeter'], ['v.v-r.a', 'r.b-l.a', 'l.k-g.g', 'm.n-g.g']);
+  p.parts.find(x => x.id === 'l')!.x = 300; p.parts.find(x => x.id === 'l')!.y = 100;
+  const wid = p.wires[1].id;
+  const r = splitWire(p, wid, { x: 200, y: 50 })!;
+  check('splitting a wire puts a junction on it and makes two wires', !!r && r.project.wires.length === p.wires.length + 1 && r.project.parts.some(x => x.type === 'junction'));
+  p = { ...r.project, wires: [...r.project.wires, { id: 'wm', a: { part: 'm', pin: 'p' }, b: r.junction }] };
+  const { netOf } = buildNets(p);
+  check('junction joins all three wires into one net', netOf.get('r.b') === netOf.get('l.a') && netOf.get('m.p') === netOf.get('l.a'));
+  const s = new Simulator(p, ''); idle(s, 30);
+  check('voltmeter on the junction reads the LED anode voltage', live(s, 'm').reading === `${(s.snapshot().volts['l.a'] ?? 0).toFixed(2)} V` && parseFloat(live(s, 'm').reading ?? '0') > 1.7, live(s, 'm').reading);
+  check('junction is not an ERC problem and not in the parts library', !runErc(p).some(x => x.partId === r.junction.part) && !PART_LIST.some(d => d.type === 'junction'));
+  const back = pruneJunctions({ ...p, wires: p.wires.filter(w => w.id !== 'wm') });
+  const nb = buildNets(back).netOf;
+  check('removing the branch dissolves the junction back into one wire', !back.parts.some(x => x.type === 'junction') && back.wires.length === 4 && nb.get('r.b') === nb.get('l.a'));
 }
 {
   // like the browser: ~60 frames/s of advance() with a snapshot every other frame
