@@ -23,27 +23,33 @@ npm run examples     # recompile firmware/*.ino -> src/examples/*.hex
 
 ## What's in it
 
-**91 parts in 13 categories** – 83 with simulation models, 8 drawing-only (marked *visual* in the library).
+**103 parts in 13 categories** – 101 with simulation models, 2 drawing-only (marked *visual* in the library).
+
+Circuits are solved with real nodal analysis (Kirchhoff's laws), so component values matter: resistor values set
+currents and divider voltages, LEDs draw (V − Vf) / R, capacitors and inductors charge with their real time
+constants, transistors have gain and saturation, op-amps amplify. Every part's values are editable in the
+Properties panel: type any value (`4.7k`, `100n`, `2.2µ`) or use a slider with a number box. The panel also
+shows the live current and power of the selected part, and a resistor run above its power rating is flagged.
 
 | Category | Parts (simulated unless marked) |
 |---|---|
 | Prototyping | **Breadboard** (30 columns): holes a–e / f–j of a column are joined, four power rails, centre gap for chips. Parts plugged into the holes are wired automatically; click a hole to run a jumper. |
 | Boards | Arduino Uno, Nano (incl. analog-only A6/A7), Pro Mini 5V, **ESP32 DevKit** (see below) · Raspberry Pi Pico *visual* |
-| Passive | Resistor, potentiometer, slide pot, diode, Schottky diode · capacitor, electrolytic capacitor, inductor, crystal, Zener diode, fuse, NTC thermistor *visual* |
-| Semiconductors | NPN (TO-92), PNP (TO-92), N-MOSFET, P-MOSFET (TO-220) (switch models, breadboard-ready in-line legs), PC817 optocoupler |
-| Output | LED (PWM brightness, burn detection), RGB LED (CC/CA), lamp (5/9/12 V), buzzer (plays audio, measures frequency) |
+| Passive | Resistor (value and power rating), potentiometer and slide pot (linear/log), diode, Schottky, Zener, bridge rectifier, capacitor, electrolytic capacitor (polarity and voltage-rating checks), inductor, fuse (blows), NTC thermistor, photoresistor (LDR) · crystal *visual* |
+| Semiconductors | NPN and PNP (hFE, active region and saturation), TIP120 Darlington, N- and P-MOSFET (threshold, R DS(on)), PC817 optocoupler (CTR), LM358 / rail-to-rail op-amp |
+| Output | LED (forward voltage per colour, brightness from current, settable max current / burn detection), RGB LED (CC/CA), lamp (any voltage and wattage), buzzer (plays audio, measures frequency) |
 | Displays | OLED 128×64 SSD1306 (I²C), LCD 16×2 HD44780 (parallel 4/8-bit and I²C backpack), 7-segment (CC/CA), 4-digit multiplexed 7-seg, 10-LED bar graph, 8×8 matrix |
-| Input | Push button, slide switch, SPDT toggle, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
+| Input | Push button (NO and NC), slide switch, SPDT toggle, DIP ×4, keypad 4×4, joystick, rotary encoder KY-040, tilt/reed switch |
 | Sensors | DHT22 (real 1-wire protocol), HC-SR04 (real trig/echo timing), BMP280, MPU-6050, DS3231 RTC and ADS1115 16-bit ADC (I²C, real registers), PIR, IR obstacle, LDR module, LM35, soil moisture, MQ-2 gas, touch (TTP223), sound, flame, hall, rain |
 | Actuators | Servo (pulse width → angle), DC motor (speed/direction), stepper 28BYJ-48 + ULN2003, relay module, L298N dual H-bridge |
-| Logic ICs | AND, OR, NOT, NAND, NOR, XOR, XNOR, BUF, D and JK flip-flops, CD4017 decade counter, 74HC138 decoder, CD4511 BCD→7-segment, 74HC595 shift register |
-| Logic tools | Logic State (click to toggle 0/1), Logic Toggle (momentary), Clock generator (0.5 Hz – 10 kHz, duty) |
-| Power | GND, 5 V, 3.3 V, battery (1.5–12 V), adjustable DC source (0–30 V), 7805 (5 V) and AMS1117 (3.3 V) regulators |
-| Instruments | 4-channel oscilloscope (per-channel on/off, DC/AC coupling, volts/div; time/div; edge trigger; Vpp and frequency readouts), voltmeter (DC or true-RMS AC), logic probe (TTL/CMOS thresholds) |
+| Logic ICs | NE555 timer (astable / monostable), AND, OR, NOT, NAND, NOR, XOR, XNOR, BUF, D and JK flip-flops, CD4017 decade counter, 74HC138 decoder, CD4511 BCD→7-segment, 74HC595 shift register |
+| Logic tools | Logic State (click to toggle 0/1), Logic Toggle (momentary), Clock generator (any frequency up to 1 MHz, duty, amplitude) |
+| Power | GND, 5 V, 3.3 V, adjustable supply rail, battery (0.1–48 V, floating or in series), DC source (−30…30 V), current source, AC source (V RMS, Hz), 7805, AMS1117 and adjustable LM317 regulators |
+| Instruments | 4-channel oscilloscope (10 × 8 divisions; per channel on/off, DC/AC coupling, 10 mV–20 V/div and position; 1 µs–1 s/div; edge trigger with source, slope, auto or set level, auto/normal mode; Run/Stop; Vpp, min, max, mean, RMS, frequency and duty; large view in the bottom panel), function generator (sine, square, triangle, sawtooth; frequency, amplitude, offset, duty), voltmeter (DC or true-RMS AC), ammeter, logic probe (TTL/CMOS thresholds) |
 
 Sensor values (temperature, distance, light, gas…) are sliders in the Properties panel and can be changed while the simulation runs. Interactive parts respond to clicks during simulation (buttons, keys, switches, PIR, encoder, joystick).
 
-**24 examples** (19 Arduino sketches, 3 ESP32 sketches and 2 no-MCU designs): Blink, Breadboard LED circuit, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner, ESP32 blink & fade, ESP32 Wi-Fi + MQTT, ESP32 + OLED + ADC and the Logic lab.
+**26 examples** (19 Arduino sketches, 3 ESP32 sketches and 4 no-MCU designs): Blink, Breadboard LED circuit, Button, Pot dimmer, Traffic light, LCD hello, DHT22 weather, Ultrasonic distance, Servo sweep, 74HC595 Knight Rider, Keypad, 7-segment counter, Stepper, Motion light (PIR + relay), DC motor + transistor, OLED graphics, I²C LCD, BMP280 barometer, MPU-6050 tilt, I²C scanner, ESP32 blink & fade, ESP32 Wi-Fi + MQTT, ESP32 + OLED + ADC, the Logic lab, an RC filter on the oscilloscope and a 555 LED blinker.
 
 **Breadboard:** hole pitch is 20 units, the same as the DIP chips and modules, so chips straddle the centre gap and every library part lines up. Dropping or dragging a part near the board snaps its pins into the holes, a board carries the parts plugged into it, and the checker warns when a part has two pins in the same strip (shorted out). Parts with schematic-style or off-pitch pins (gates, scope, L298N) are not meant to be plugged in; use wires for those.
 
@@ -127,5 +133,5 @@ arduino/            vendored Arduino AVR core + bundled libraries
 1. More I²C/SPI parts: BME280, MAX7219, SPI TFT, SD card
 2. Raspberry Pi Pico (rp2040js), then ESP32 (QEMU/Renode backend) with a Wi-Fi/MQTT mock
 3. WS2812 NeoPixels, IR receiver + remote, L298N motor driver
-4. ngspice-WASM for analog parts (RC filters, op-amps, real transistor curves)
+4. Non-linear device curves (exponential diode / transistor models) on top of the current piecewise-linear solver
 5. Import KiCad symbol libraries (thousands of drawing-only parts), export netlist/BOM

@@ -8,6 +8,8 @@ export interface PropDef {
   key: string;
   label: string;
   type: 'si' | 'select' | 'range' | 'text' | 'bool';
+  /** show this setting only when another setting has one of these values */
+  when?: { key: string; is: any[] };
   options?: string[];
   min?: number;
   max?: number;
@@ -24,8 +26,12 @@ export interface ScopeStats {
   min: number;
   max: number;
   mean: number;
-  /** frequency of the last visible period, 0 when it cannot be measured */
+  /** frequency from the 50 % crossings in the window, 0 when it cannot be measured */
   hz: number;
+  /** true RMS over the window (mean is time-weighted too) */
+  rms: number;
+  /** fraction of each period above the 50 % level (0 when unknown) */
+  duty: number;
 }
 
 export interface PinDef {
@@ -58,6 +64,9 @@ export interface PartLive {
   flip?: number;          // bit0 mirror X, bit1 mirror Y (display orientation)
   traces?: [number, number][][]; // oscilloscope: per channel [x 0..1, volts]
   scope?: ScopeStats[];           // oscilloscope: per channel measurements
+  trig?: { ch: number; level: number; triggered: boolean; x: number };
+  amps?: number;                  // current through the part (A)
+  watts?: number;                 // power dissipated (W)
 }
 
 export interface DrawCtx {

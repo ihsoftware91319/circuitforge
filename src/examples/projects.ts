@@ -166,6 +166,28 @@ export const EXAMPLES: ExampleInfo[] = [
     ], s || '// This circuit has no microcontroller – it is pure logic.\n// Add an Arduino Uno or Nano to the canvas to write code for it.\n', h),
   },
   {
+    id: 'rcfilter', title: 'RC filter on the scope (no MCU)', blurb: 'A 100 Hz square wave from the function generator through 1 kΩ / 1 µF. Channel A is the input, B the capacitor charging and discharging (τ = 1 ms). Change R, C or the frequency and watch.',
+    make: (s, h) => build('RC filter on the scope', [
+      ['fg1', 'funcgen', 40, 80, 0, { wave: 'square', freq: 100, amp: 2.5, offset: 2.5 }], ['r1', 'resistor', 180, 90, 0, { ohms: 1000 }],
+      ['c1', 'capacitor', 280, 140, 90, { farads: 1e-6 }], ['g1', 'gnd', 290, 220], ['osc1', 'scope', 420, 40, 0, { timebase: '2', vdivA: '1', vdivB: '1', posA: 0.5, posB: -3.5 }], ['g2', 'gnd', 400, 270],
+    ], [
+      ['fg1.out', 'r1.a'], ['r1.b', 'c1.a'], ['c1.b', 'g1.g'], ['fg1.com', 'g1.g', 220],
+      ['fg1.out', 'osc1.A', 60], ['r1.b', 'osc1.B'], ['osc1.GND', 'g2.g'],
+    ], s || '// This circuit has no microcontroller – it is an analog exercise.\n// Add an Arduino Uno or Nano to the canvas to write code for it.\n', h),
+  },
+  {
+    id: 'ne555', title: '555 LED blinker (no MCU)', blurb: 'A classic NE555 astable: R1 1 kΩ, R2 47 kΩ, C 10 µF ≈ 1.5 Hz. The scope shows the output and the capacitor swinging between ⅓ and ⅔ of 5 V.',
+    make: (s, h) => build('555 LED blinker', [
+      ['vcc1', 'vcc', 50, 20], ['u1', 'ne555', 160, 160], ['r1', 'resistor', 90, 80, 90, { ohms: 1000 }], ['r2', 'resistor', 40, 160, 90, { ohms: 47000 }],
+      ['c1', 'elcap', 60, 290, 90, { farads: 1e-5 }], ['g1', 'gnd', 140, 340], ['r3', 'resistor', 260, 260, 0, { ohms: 330 }], ['led1', 'led', 340, 260, 0, { color: 'red' }],
+      ['osc1', 'scope', 460, 40, 0, { timebase: '200', vdivA: '2', vdivB: '1', posA: 0.5, posB: -3.5 }], ['g2', 'gnd', 440, 270],
+    ], [
+      ['vcc1.v', 'u1.VCC'], ['vcc1.v', 'u1.RESET', 30], ['vcc1.v', 'r1.a'], ['r1.b', 'u1.DIS'], ['u1.DIS', 'r2.a'], ['r2.b', 'u1.THR'], ['u1.THR', 'u1.TRIG', 245],
+      ['u1.TRIG', 'c1.p'], ['c1.n', 'g1.g'], ['u1.GND', 'g1.g'], ['u1.OUT', 'r3.a'], ['r3.b', 'led1.a'], ['led1.k', 'g1.g', 335],
+      ['u1.OUT', 'osc1.A'], ['u1.THR', 'osc1.B'], ['osc1.GND', 'g2.g'],
+    ], s || '// This circuit has no microcontroller – it is a 555 timer exercise.\n// Add an Arduino Uno or Nano to the canvas to write code for it.\n', h),
+  },
+  {
     id: 'oled', title: 'OLED display (I²C)', blurb: 'SSD1306 128×64 with Adafruit_SSD1306: text, shapes and a bouncing ball.',
     make: (s, h) => build('OLED display (I²C)', [UNO, ['oled1', 'oled', 150, 460]], i2cWires('oled1'), s, h),
   },

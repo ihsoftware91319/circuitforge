@@ -93,7 +93,13 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-bg);
 .insp p { margin: 0; }
 .kv { display: flex; justify-content: space-between; border-bottom: 1px dashed var(--border); padding: 3px 0; }
 .field { display: flex; flex-direction: column; gap: 3px; } .field > span { color: var(--muted); font-size: 12px; } .field small { color: var(--muted); }
-.rangerow { display: flex; gap: 10px; align-items: center; } .rangerow input { flex: 1; } .rangerow span { width: 46px; text-align: right; }
+.rangerow { display: flex; gap: 8px; align-items: center; } .rangerow input[type=range] { flex: 1; min-width: 0; }
+.numbox { display: flex; align-items: center; gap: 3px; flex: none; } .numbox input { width: 64px; padding: 3px 5px; text-align: right; } .numbox em { font-style: normal; color: var(--muted); font-size: 11px; min-width: 14px; }
+.chgroup { display: flex; flex-direction: column; gap: 3px; }
+.chpos { display: grid; grid-template-columns: 50px minmax(0, 1fr) 62px 22px; gap: 6px; align-items: center; padding-left: 28px; font-size: 11px; color: var(--muted); }
+.chpos input { min-width: 0; } .chpos .mono { text-align: right; color: var(--text, inherit); white-space: nowrap; }
+.mini { padding: 1px 4px; font-size: 11px; border-radius: 4px; border: 1px solid var(--border); background: var(--panel2); color: inherit; cursor: pointer; }
+.livebox { display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
 /* oscilloscope channel strip in the inspector */
 .scopech { display: flex; flex-direction: column; gap: 5px; }
 .chr { display: grid; grid-template-columns: 22px 30px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: center; }
@@ -313,3 +319,17 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-bg);
   .app.mobile .logic-bar > span:first-child { display: none; }
 }
 @media (max-width: 380px) { .app.mobile .toolbar .btn.primary { padding: 8px 9px; } .app.mobile .status { display: none; } }
+
+/* large oscilloscope tab */
+.scopeview { display: flex; gap: 10px; height: 100%; min-height: 0; }
+.scopescreen { flex: 1; min-width: 0; min-height: 0; overflow: hidden; border-radius: 8px; position: relative; }
+.scopescreen svg { display: block; position: absolute; inset: 0; }
+.scopeside { width: 470px; flex: none; display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+.scopectl { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.scopectl select { padding: 3px 4px; } .scopectl .btn { padding: 3px 8px; } .scopectl .tb { min-width: 70px; text-align: center; }
+.scopemeas { border-collapse: collapse; font-family: var(--mono, monospace); font-size: 11px; width: 100%; }
+.scopemeas th { color: var(--muted); font-weight: 500; text-align: right; padding: 2px 3px; }
+.scopemeas td { text-align: right; padding: 2px 3px; white-space: nowrap; }
+.scopemeas td:first-child { text-align: left; }
+.muted.small { font-size: 11px; margin: 0; } .pad { padding: 10px; }
+@media (max-width: 900px) { .scopeview { flex-direction: column; } .scopeside { width: auto; } }

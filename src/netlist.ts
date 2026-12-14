@@ -128,6 +128,10 @@ export function hardwareChecks(project: Project, netOf: Map<string, string>, mem
     if (d.type === 'vcc') return 5;
     if (d.type === 'vcc33') return 3.3;
     if ((d.type === 'battery' || d.type === 'dcsource') && pinOf(k) === 'p') return parseFloat(part.props.volts) || 0;
+    if (d.type === 'rail') return parseFloat(part.props.volts) || 0;
+    // a generator's or AC source's peak voltage counts as well
+    if (d.type === 'funcgen' && pinOf(k) === 'out') return Math.abs(parseFloat(part.props.offset) || 0) + Math.abs(parseFloat(part.props.amp) || 0);
+    if (d.type === 'acsource') return (parseFloat(part.props.vrms) || 0) * Math.SQRT2;
     return d.board?.power[pinOf(k)];
   };
   const netMaxV = (k: string) => Math.max(0, ...net(k).map(supplyV).filter((v): v is number => v !== undefined));
@@ -150,7 +154,8 @@ export function hardwareChecks(project: Project, netOf: Map<string, string>, mem
       for (const m of mem) {
         const part = partOf(m), d = defOf(m);
         if (!part || !d || d.board || d.holes || m === k || POWER_IN.test(pinName(m)) || isGnd(m)) continue;
-        if (['resistor', 'pot', 'slidepot', 'led', 'rgbled', 'diode', 'button', 'switch', 'tilt', 'dip4', 'keypad', 'spdt', 'probe', 'voltmeter', 'scope', 'npn', 'pnp', 'nmos', 'servo'].includes(d.type)) continue;
+        if (['resistor', 'pot', 'slidepot', 'led', 'rgbled', 'diode', 'button', 'switch', 'tilt', 'dip4', 'keypad', 'spdt', 'probe', 'voltmeter', 'scope', 'npn', 'pnp', 'nmos', 'servo',
+          'schottky', 'zener', 'capacitor', 'elcap', 'inductor', 'fuse', 'ntc', 'photores', 'buttonnc', 'ammeter', 'bridge', 'pmos', 'tip120', 'logicstate', 'logictoggle'].includes(d.type)) continue;
         const vin = d.pins.find(q => POWER_IN.test(q.name) || q.id === 'VCC' || q.id === 'VDD');
         if (!vin) continue;
         const v = netMaxV(`${part.id}.${vin.id}`);
@@ -194,7 +199,7 @@ export function hardwareChecks(project: Project, netOf: Map<string, string>, mem
 
   // 8. a separate supply without a common ground
   if (mcus.length) for (const p of project.parts) {
-    if (p.type !== 'battery' && p.type !== 'dcsource') continue;
+    if (p.type !== 'battery' && p.type !== 'dcsource' && p.type !== 'isource') continue;
     if (net(`${p.id}.p`).length > 1 && !netHasGnd(`${p.id}.n`)) hw(`gnd-${p.id}`, 'warning', `${p.ref}'s − terminal is not connected to the board's GND. Everything it powers needs a common ground with the microcontroller, or signals between them won't work.`, p.id);
   }
   return out;
